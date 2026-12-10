@@ -1,0 +1,20 @@
+# FilmCraft
+
+A native Android stills camera with an original colour engine and a deliberate, rangefinder-style
+shooting experience. Built for the Samsung Galaxy S25 Ultra; runs on any Camera2 device with
+OpenGL ES 3.1 (Android 13+).
+
+* **Original colour science** — parametric pipeline (white balance, film crosstalk, hue-specific
+  OkLCh grading with skin protection, film-like tone curves, colour/blue chrome, soft gamut
+  mapping), evaluated into a 3D LUT shared by preview and final image.
+* **Film looks** — eleven profiles inspired by classic film stocks and camera modes, plus curated
+  recipes. Inspired approximations; no affiliation with any manufacturer.
+* **Real controls** — DR modes that genuinely protect highlights, manual shutter/ISO/focus only
+  where the hardware supports them, Kelvin WB via HAL where possible.
+* **Procedural grain**, sharpening and dithering on the GPU, identical in preview and stills.
+* **Honest diagnostics** — capability report and a measured performance overlay.
+
+Docs: [Architecture](docs/ARCHITECTURE.md) · [Testing & install](docs/TESTING.md) ·
+[Known limitations](docs/KNOWN_LIMITATIONS.md)
+
+Status: phases 1–2 implemented and host-tested; on-device validation has not happened yet.

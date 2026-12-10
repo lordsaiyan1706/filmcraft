@@ -1,0 +1,182 @@
+# FilmCraft — Architecture
+
+FilmCraft is a native Android stills camera for the Samsung Galaxy S25 Ultra (and other Camera2
+devices) with an original, parametric colour engine. Its film looks are *inspired* approximations
+built from first principles; nothing here is derived from, or claims to reproduce, any
+manufacturer's proprietary processing.
+
+## 1. Repository audit (start of work)
+
+The repository was empty (no commits, no files). Everything here is new. No existing code
+constrained the design; the toolchain is AGP 8.13 / Kotlin 2.2 / compileSdk 36 / minSdk 33.
+
+## 2. Target hardware and what the platform actually lets an app do
+
+S25 Ultra camera hardware (public specifications):
+
+| Module | Sensor | Approx. 35 mm eq. | Aperture |
+|---|---|---|---|
+| Ultra-wide | 50 MP | 13 mm (0.6x) | f/1.9 |
+| Main | 200 MP, 1/1.3" | 24 mm (1x) | f/1.7 |
+| Tele 3x | 10 MP | 67 mm | f/2.4 |
+| Tele 5x (periscope) | 50 MP | 111 mm | f/3.4 |
+| Front | 12 MP | ~26 mm | f/2.2 |
+
+SoC: Snapdragon 8 Elite (Adreno GPU, OpenGL ES 3.2, Vulkan 1.3).
+
+What matters is not the hardware but what Samsung exposes through Camera2 to third-party apps,
+which differs from the stock camera and changes between firmware versions. The app therefore
+**never hardcodes capabilities**. `camera/capabilities` reads every relevant
+`CameraCharacteristics` key at runtime, and the in-app *Capability report* (Settings →
+Diagnostics) renders and shares it as JSON. Expected but unverified behaviour on S25U:
+
+* A logical back camera (id `0`) with `LOGICAL_MULTI_CAMERA` and a `CONTROL_ZOOM_RATIO` range
+  covering ultra-wide to tele; physical sub-cameras may or may not be openable directly.
+* RAW_SENSOR and MANUAL_SENSOR on the main sensor; on other sensors this varies.
+* The 200 MP mode, if exposed, appears only via `ULTRA_HIGH_RESOLUTION_SENSOR` and
+  `SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION` stream configurations.
+* Samsung's multi-frame processing (the stock camera's night/HDR stack) is **not** available to
+  Camera2 apps except, possibly, via CameraX/Camera2 *extensions* (`extensions` field of the report).
+
+### Lens strategy
+`LensClassifier` groups modules by physical sensor, computes 35 mm equivalents from the *active*
+sensor area, and for each sensor chooses:
+
+1. **DIRECT** — the physical id is openable on its own (exact sensor, full manual control);
+2. **LOGICAL_ZOOM** — reach it through the logical camera with the zoom ratio at which the HAL
+   switches to it. The active physical id is read back from every capture result
+   (`LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID`) so the UI never claims a lens that is not in use;
+3. sensors reachable neither way are omitted rather than faked by digital crop.
+
+## 3. Module structure
+
+```
+app                    Compose UI, ViewModels, DI wiring, navigation
+core/design            Theme, typography, shutter, ruler dials, chips (no logic)
+camera/capabilities    CameraCharacteristics -> immutable CameraModule model, lens classification, report
+camera/core            Controls model, RequestPlanner (pure), Camera2Session, PerformanceMonitor
+image-engine/core      Pure-Kotlin colour engine (JVM, no Android) + LUT baking + grain model
+image-engine/gpu       EGL/GLES 3.x preview renderer and full-resolution still renderer
+recipe/engine          Recipe schema, JSON codec + migrations, validation, compiler, built-ins (JVM)
+storage                MediaStore/EXIF export, DNG, DataStore settings, storage estimate
+```
+
+The two JVM modules (`image-engine:core`, `recipe:engine`) contain all the colour science and are
+tested on the host in double precision. Everything that touches hardware is behind small,
+data-in/data-out seams (`RequestPlanner.plan`, `RecipeCompiler.compile`, `LutBaker.bake`) so
+behaviour can be tested without a device.
+
+## 4. The colour engine
+
+### Pipeline order (per pixel, `image-engine/core/pipeline`)
+
+1. **Input decode** — inverse sRGB transfer (ISP output is display-referred sRGB).
+2. **Working space** — linear Rec.2020 (wide enough that saturated input never clips during
+   grading; hue/chroma work is done in OkLab/OkLCh derived from it).
+3. **White balance** — Bradford chromatic adaptation for engine-side Kelvin/tint, then
+   luminance-normalised R/B shift. Done first, in linear light, because WB is a property of the
+   scene illuminant and all later stages assume neutral greys are neutral.
+4. **Exposure / DR gain** — linear gain, including the +N stops that undo the DR exposure
+   reduction (see §5). Linear because exposure is linear in photons.
+5. **Film crosstalk matrix** — white-preserving 3×3 mixing that models dye-layer interaction,
+   the main source of each profile's overall colour character.
+6. **Monochrome** (mono profiles) — spectral-weight mix with optional coloured filter, before
+   tone so the curve shapes the grey scale exactly like it would a colour image.
+7. **Hue stage** (OkLCh) — eight hue anchors with Gaussian (σ = 24°) interpolation for hue shift,
+   chroma and lightness; a skin mask around hue 55° protects skin from large shifts.
+8. **Tone** — monotone Steffen spline in log-stops (shadows/highlights/contrast/black point/toe,
+   highlight roll-off sized by DR headroom). Applied as a blend of per-channel and max-RGB ratio
+   preserving, by `hueFidelity`, so saturated highlights don't skew hue.
+9. **Finishing** — split toning, *colour chrome* (darkens deep saturated colours to restore
+   tonal separation), *blue chrome* (the same for blues), saturation with a tanh chroma limit,
+   skin attenuation.
+10. **Soft gamut mapping** — OkLCh chroma compression against a precomputed, smoothed sRGB
+    boundary (200 L × 720 h) with a knee at 82%; never hard clips, so gradients stay smooth.
+11. **Output encode** — sRGB OETF.
+
+### LUT = cache, not the engine
+The parametric engine is evaluated into a 65³ RGBA16F 3D LUT (`LutBaker`, ~110–190 ms on 4
+desktop threads; measured on device in the perf overlay). Both preview and final photos read
+**the same LUT**: preview with hardware trilinear filtering, stills with tetrahedral
+interpolation in the shader. Tests bound the LUT approximation error against the direct engine
+(mean < 0.0015, p99.9 < 0.012, max < 0.02 in sRGB code values, tetrahedral).
+The LUT cannot represent spatial operations, so those run as shader passes:
+
+* **Sharpening** — unsharp mask on a 5-tap blur, in input space, *before* the LUT.
+* **Grain** — procedural: PCG-hashed lattice value noise, two octaves, size relative to the
+  image's short side (so preview and 50 MP output look the same at the same viewing size),
+  luminance-dependent amplitude (strongest in mid-tones, as with silver), optional chroma grain,
+  attenuation when the grain cell is smaller than a pixel (downsampled preview).
+* **Dither** — sub-LSB triangular noise before 8-bit quantisation (no banding in skies).
+
+### Preview vs final
+Same LUT, same grain/sharpen GLSL (`ShaderLibrary.COMMON`), parameters from the same
+`CompiledRecipe`. Differences are only those forced by resolution (interpolation kernel,
+grain/downsample attenuation). The camera never waits for the preview: the GL thread latches the
+newest frame and drops older ones; captures run on their own EGL context.
+
+### Final still path
+YUV_420_888 at the largest 4:3 size → plane copy honouring row/pixel strides → GPU pass 1
+YUV→RGB (full-range BT.601, the JFIF convention Camera2 YUV follows) into RGBA16F → pass 2
+rotation/mirror + `finish()` (LUT tetrahedral + sharpen + grain + dither) → readback → JPEG with
+EXIF (exposure, lens, recipe in UserComment) → MediaStore `Pictures/FilmCraft`. Optional:
+unprocessed copy of the *same frame* (`_original`), and DNG from the RAW stream via `DngCreator`.
+
+## 5. Capture parameter planning
+
+`RequestPlanner` is a pure function `(CameraModule, CaptureControls, RecipeCaptureInputs) →
+RequestPlan` with warnings for anything it had to change. Notable rules:
+
+* **Dynamic range (DR200/DR400)** — real highlight headroom, not a tone curve trick. Auto mode:
+  AE compensation −1/−2 EV (limited by the advertised EV range; the plan reports how many stops
+  were actually applied). Manual: sensor ISO = chosen ISO / 2^stops. The engine then applies
+  +stops of gain with a highlight roll-off that uses the preserved headroom. Plan and LUT are
+  swapped together so the preview never shows the underexposed frame uncompensated.
+* **White balance** — HAL presets when the recipe's mode maps to one; Kelvin via
+  `COLOR_CORRECTION_MODE_CCT` (Android 16) when supported; otherwise HAL daylight plus an
+  engine-side Bradford correction from an assumed 5500 K (flagged in the UI as `WB≈`).
+* **Manual exposure** — 1/3-stop shutter and ISO scales filtered to the sensor's real ranges;
+  manual controls are disabled when `MANUAL_SENSOR` is absent.
+* **Focus** — tap AF uses a single trigger then holds; manual focus only when the module reports
+  a minimum focus distance and manual sensor support.
+* **Frame rate** — 60 fps is requested only if an AE target range reaches 60; the overlay shows
+  what is delivered.
+
+## 6. Standard Android vs custom
+
+| Area | Standard (platform) | Custom (FilmCraft) |
+|---|---|---|
+| Sensor readout, demosaic, AE/AF/AWB, NR | Camera2 / Samsung ISP | — |
+| Colour rendering, tone, film looks | — | parametric engine + LUT |
+| Grain, sharpening, dither | — (ISP edge mode set to HIGH_QUALITY for stills) | GLSL |
+| DR modes | AE comp / ISO | exposure plan + engine headroom |
+| RAW | `DngCreator` | — |
+| Storage | MediaStore, ExifInterface, DataStore | — |
+| Multi-frame stacking | unavailable to third parties (see limitations) | planned (Phase 6) |
+
+## 7. Risks
+
+1. **ISP-rendered input.** The engine grades the ISP's display-referred output. Samsung's tone
+   mapping and colour vary per scene; looks will be less consistent than from RAW. Mitigation:
+   RAW-based pipeline (Phase 4); `TONEMAP_MODE` options from the report.
+2. **Lens exposure.** Samsung may not expose all physical cameras; LOGICAL_ZOOM may switch sensors
+   on its own in low light. Mitigation: per-frame active id verification shown in the UI.
+3. **200 MP mode.** Max-resolution streams need separate sessions, are slow, and need tiled GPU
+   processing (RGBA16F at 200 MP is 1.6 GB). Not attempted yet.
+4. **Thermal.** Sustained 60 fps preview + grain may throttle. Mitigation: thermal listener drops
+   to 30 fps and disables analysis; measured numbers are on-screen.
+5. **Profile tuning.** Built-in looks were designed numerically (patch analysis), not tuned on
+   real S25U photographs.
+
+## 8. Phased plan
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Engine, recipe system, capability discovery, request planning | done, host-tested |
+| 2 | Camera2 session, GPU preview/still, export, UI, perf monitor | done, compiles; not device-validated |
+| 3 | On-device validation on S25U: capability report, preview orientation, colour/LUT parity screenshots, timing | next |
+| 4 | RAW-domain pipeline: demosaic + colour matrix from RAW_SENSOR into the engine's scene-linear input mode (already supported by `InputEncoding.SCENE_LINEAR`); Display P3 output | |
+| 5 | Recipe editor UI, Room-backed user recipe library, import/export UI (codec already done) | |
+| 6 | Multi-frame: burst align/merge for noise and HDR where reliable | |
+| 7 | Gallery with before/after (unprocessed copy already saved), re-render with another recipe | |
+| 8 | 200 MP tiled processing, extensions (night) if exposed | |

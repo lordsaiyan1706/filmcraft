@@ -1,0 +1,52 @@
+# Known limitations
+
+Stated plainly so nobody mistakes intent for verified behaviour.
+
+## Not yet validated on a device
+All code was built and unit-tested on a host machine. **No part of the app has run on a Galaxy
+S25 Ultra yet.** In particular, unverified:
+
+* Which camera ids / physical cameras Samsung exposes to third-party apps, and whether each lens
+  works DIRECT or only via logical zoom. Run Settings → *Camera capability report* and share it.
+* Preview orientation and front-camera mirroring. The preview uses the SurfaceTexture transform
+  matrix supplied by the camera service; stills apply `SENSOR_ORIENTATION` + device orientation
+  (unit-tested arithmetic). Front stills are saved un-mirrored.
+* Tap-to-focus/metering coordinate mapping on rotated sensors and at zoom ratios ≠ 1.
+* DNG files: written with `DngCreator` from a RAW frame matched by timestamp, but not yet opened
+  in a raw converter. **Do not rely on RAW until verified.**
+* Preview frame rate, GPU time, LUT bake time and capture latency. The performance overlay
+  (Settings → Diagnostics) reports measured values; no performance figure is claimed here.
+* `EXT_disjoint_timer_query` availability (GPU ms shows "n/a" without it).
+
+## Image pipeline
+* **Input is the ISP's processed YUV**, already tone-mapped and colour-rendered by Samsung. The
+  engine's base tone curve is near-identity for this reason. Looks will vary with Samsung's
+  scene-dependent processing more than they would from RAW. A RAW-domain path is Phase 4.
+* Film profiles were designed numerically against reference patches; they have **not** been tuned
+  against real S25U photographs. Expect revisions.
+* Kelvin white balance without HAL CCT support (pre-Android 16 or unsupported HAL) uses HAL
+  daylight and assumes it is 5500 K; the result is approximate and flagged `WB≈` in the viewfinder.
+* sRGB output only. Display P3 is planned.
+* No clarity/local contrast stage yet (the recipe schema reserves it; it has no effect and is
+  not shown in the UI).
+* No multi-frame noise reduction or HDR merge; single frame with ISP HIGH_QUALITY NR.
+* Still processing holds the full frame in RGBA16F on the GPU (≈ 8 bytes/pixel; ~100 MB at
+  12 MP). The 200 MP mode is not used; it would need tiled processing.
+* LUT interpolation error vs. the direct engine is bounded by tests (max < 0.02 of full scale
+  at extreme saturated blues; mean ≈ 0.0002).
+
+## Camera control
+* Manual controls appear only when the module reports MANUAL_SENSOR; otherwise disabled.
+* With LOGICAL_ZOOM lenses the HAL may switch sensors itself (e.g. to the main sensor in low
+  light for the 3x position). The active physical id is read per frame; the UI does not yet
+  surface a mismatch prominently.
+* DR400 needs −2 EV of AE compensation; if the camera's EV range is narrower, the applied DR is
+  reduced and the top bar shows "(limited)".
+* Flash uses the standard AE precapture sequence; red-eye handling is the HAL's.
+
+## App features not yet built
+* Recipe editor UI and user recipe library (the schema, codec, validation, migrations and
+  duplicate/rename/favourite/import operations exist and are tested; built-in recipes only in UI).
+* Gallery with before/after (an unprocessed copy can be saved per shot; viewing uses the system
+  viewer).
+* Video.
