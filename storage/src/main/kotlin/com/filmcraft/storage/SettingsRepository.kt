@@ -1,0 +1,97 @@
+package com.filmcraft.storage
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import javax.inject.Inject
+import javax.inject.Singleton
+
+enum class GridMode { OFF, THIRDS, GOLDEN, CROSSHAIR }
+
+data class AppSettings(
+    val activeRecipeId: String = "builtin.standard",
+    val grid: GridMode = GridMode.THIRDS,
+    val histogram: Boolean = true,
+    val focusPeaking: Boolean = false,
+    val zebra: Boolean = false,
+    val rawEnabled: Boolean = false,
+    val keepOriginal: Boolean = false,
+    val jpegQuality: Int = 95,
+    val targetFps: Int = 30,
+    val perfOverlay: Boolean = false,
+    val lastLensKey: String? = null,
+    /** Running average of saved JPEG size, used for the remaining-shots estimate. */
+    val avgJpegBytes: Long = StorageEstimator.DEFAULT_JPEG_BYTES,
+)
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+
+@Singleton
+class SettingsRepository @Inject constructor(private val context: Context) {
+    private object K {
+        val recipe = stringPreferencesKey("active_recipe")
+        val grid = stringPreferencesKey("grid")
+        val histogram = booleanPreferencesKey("histogram")
+        val peaking = booleanPreferencesKey("peaking")
+        val zebra = booleanPreferencesKey("zebra")
+        val raw = booleanPreferencesKey("raw")
+        val keepOriginal = booleanPreferencesKey("keep_original")
+        val quality = intPreferencesKey("jpeg_quality")
+        val fps = intPreferencesKey("target_fps")
+        val perf = booleanPreferencesKey("perf_overlay")
+        val lens = stringPreferencesKey("last_lens")
+        val avgJpeg = longPreferencesKey("avg_jpeg_bytes")
+    }
+
+    val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
+        val d = AppSettings()
+        AppSettings(
+            activeRecipeId = p[K.recipe] ?: d.activeRecipeId,
+            grid = p[K.grid]?.let { runCatching { GridMode.valueOf(it) }.getOrNull() } ?: d.grid,
+            histogram = p[K.histogram] ?: d.histogram,
+            focusPeaking = p[K.peaking] ?: d.focusPeaking,
+            zebra = p[K.zebra] ?: d.zebra,
+            rawEnabled = p[K.raw] ?: d.rawEnabled,
+            keepOriginal = p[K.keepOriginal] ?: d.keepOriginal,
+            jpegQuality = (p[K.quality] ?: d.jpegQuality).coerceIn(70, 100),
+            targetFps = p[K.fps] ?: d.targetFps,
+            perfOverlay = p[K.perf] ?: d.perfOverlay,
+            lastLensKey = p[K.lens],
+            avgJpegBytes = p[K.avgJpeg] ?: d.avgJpegBytes,
+        )
+    }
+
+    suspend fun update(transform: (AppSettings) -> AppSettings) {
+        context.dataStore.edit { p ->
+            val cur = AppSettings(
+                activeRecipeId = p[K.recipe] ?: AppSettings().activeRecipeId,
+                grid = p[K.grid]?.let { runCatching { GridMode.valueOf(it) }.getOrNull() } ?: AppSettings().grid,
+                histogram = p[K.histogram] ?: true, focusPeaking = p[K.peaking] ?: false, zebra = p[K.zebra] ?: false,
+                rawEnabled = p[K.raw] ?: false, keepOriginal = p[K.keepOriginal] ?: false, jpegQuality = p[K.quality] ?: 95,
+                targetFps = p[K.fps] ?: 30, perfOverlay = p[K.perf] ?: false, lastLensKey = p[K.lens],
+                avgJpegBytes = p[K.avgJpeg] ?: StorageEstimator.DEFAULT_JPEG_BYTES,
+            )
+            val n = transform(cur)
+            p[K.recipe] = n.activeRecipeId
+            p[K.grid] = n.grid.name
+            p[K.histogram] = n.histogram
+            p[K.peaking] = n.focusPeaking
+            p[K.zebra] = n.zebra
+            p[K.raw] = n.rawEnabled
+            p[K.keepOriginal] = n.keepOriginal
+            p[K.quality] = n.jpegQuality
+            p[K.fps] = n.targetFps
+            p[K.perf] = n.perfOverlay
+            n.lastLensKey?.let { p[K.lens] = it }
+            p[K.avgJpeg] = n.avgJpegBytes
+        }
+    }
+}
