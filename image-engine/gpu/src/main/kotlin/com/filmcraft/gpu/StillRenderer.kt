@@ -1,0 +1,227 @@
+package com.filmcraft.gpu
+
+import android.graphics.Bitmap
+import android.opengl.EGLSurface
+import android.opengl.GLES30
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.util.Log
+import com.filmcraft.engine.lut.Lut3D
+import com.filmcraft.engine.pipeline.SpatialParams
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.math.min
+
+/** Planar YUV input for the still renderer (8-bit, 4:2:0, full-range BT.601). */
+class StillInput(val width: Int, val height: Int, val y: ByteArray, val u: ByteArray, val v: ByteArray)
+
+class StillOutput(val processed: Bitmap, val original: Bitmap?, val gpuMs: Long, val readbackMs: Long)
+
+/**
+ * Full-resolution final-photo renderer on its own GL context and thread (never the preview's).
+ *
+ * Pass 1: YUV planes -> RGB at full resolution into an RGBA16F texture (RGBA8 if half-float
+ *         rendering is unavailable) so pass 2 can read exact neighbours.
+ * Pass 2: rotation/mirroring + `finish()` from [ShaderLibrary] with **tetrahedral** LUT
+ *         interpolation, sharpening at native resolution and grain sized to the full image.
+ * Readback into a Bitmap. Optionally renders the unprocessed original from the same frame.
+ */
+class StillRenderer {
+    private val thread = HandlerThread("StillGL").apply { start() }
+    private val handler = Handler(thread.looper)
+    private var egl: EglCore? = null
+    private var pbuffer: EGLSurface? = null
+    private var yuvProgram = 0
+    private var finishProgram = 0
+    private var look: ShaderLibrary.LookUniforms? = null
+    private var lutTex = 0
+    private var uploadedLut: Lut3D? = null
+    private var halfFloatTarget = false
+    private var maxTexture = 4096
+
+    private fun ensureGl() {
+        if (egl != null) return
+        val e = EglCore()
+        val pb = e.createPbuffer(1, 1)
+        e.makeCurrent(pb)
+        egl = e; pbuffer = pb
+        yuvProgram = Gl.program(VERTEX, YUV_FRAGMENT)
+        finishProgram = Gl.program(VERTEX, FINISH_FRAGMENT)
+        look = ShaderLibrary.LookUniforms(finishProgram)
+        halfFloatTarget = e.hasExtension("GL_EXT_color_buffer_half_float") || e.hasExtension("GL_EXT_color_buffer_float")
+        val mt = IntArray(1); GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, mt, 0); maxTexture = mt[0]
+    }
+
+    suspend fun render(
+        input: StillInput, lut: Lut3D, spatial: SpatialParams, rotationDegrees: Int, mirror: Boolean,
+        seed: Int, alsoOriginal: Boolean,
+    ): StillOutput = suspendCancellableCoroutine { cont ->
+        handler.post {
+            try {
+                cont.resume(renderOnGlThread(input, lut, spatial, rotationDegrees, mirror, seed, alsoOriginal))
+            } catch (t: Throwable) {
+                Log.e(TAG, "still render failed", t)
+                cont.resumeWithException(t)
+            }
+        }
+    }
+
+    private fun renderOnGlThread(
+        input: StillInput, lut: Lut3D, spatial: SpatialParams, rotation: Int, mirror: Boolean, seed: Int, alsoOriginal: Boolean,
+    ): StillOutput {
+        ensureGl()
+        val w = input.width; val h = input.height
+        require(w <= maxTexture && h <= maxTexture) { "Image ${w}x$h exceeds GL_MAX_TEXTURE_SIZE $maxTexture" }
+        val t0 = SystemClock.elapsedRealtime()
+        if (uploadedLut !== lut) { lutTex = Gl.uploadLut(lutTex, lut); uploadedLut = lut }
+
+        val cw = (w + 1) / 2; val ch = (h + 1) / 2
+        val yTex = Gl.texture2D(GLES30.GL_R8, w, h, GLES30.GL_RED, GLES30.GL_UNSIGNED_BYTE, ByteBuffer.wrap(input.y), GLES30.GL_NEAREST)
+        val uTex = Gl.texture2D(GLES30.GL_R8, cw, ch, GLES30.GL_RED, GLES30.GL_UNSIGNED_BYTE, ByteBuffer.wrap(input.u))
+        val vTex = Gl.texture2D(GLES30.GL_R8, cw, ch, GLES30.GL_RED, GLES30.GL_UNSIGNED_BYTE, ByteBuffer.wrap(input.v))
+        val rgbTex = if (halfFloatTarget) Gl.texture2D(GLES30.GL_RGBA16F, w, h, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null, GLES30.GL_NEAREST)
+        else Gl.texture2D(GLES30.GL_RGBA8, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null, GLES30.GL_NEAREST)
+        val rgbFbo = Gl.framebuffer(rgbTex)
+
+        // Pass 1: YUV -> RGB.
+        GLES30.glViewport(0, 0, w, h)
+        GLES30.glUseProgram(yuvProgram)
+        bindTex(0, yTex); bindTex(1, uTex); bindTex(2, vTex)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(yuvProgram, "uY"), 0)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(yuvProgram, "uU"), 1)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(yuvProgram, "uV"), 2)
+        GLES30.glUniformMatrix3fv(GLES30.glGetUniformLocation(yuvProgram, "uUvMatrix"), 1, false, IDENTITY3, 0)
+        Gl.drawQuad()
+        Gl.deleteTexture(yTex); Gl.deleteTexture(uTex); Gl.deleteTexture(vTex)
+
+        val rotated = rotation == 90 || rotation == 270
+        val outW = if (rotated) h else w
+        val outH = if (rotated) w else h
+        val processed = finishPass(rgbTex, w, h, outW, outH, rotation, mirror, spatial, lut, seed, original = false)
+        val original = if (alsoOriginal) finishPass(rgbTex, w, h, outW, outH, rotation, mirror, spatial, lut, seed, original = true) else null
+        Gl.deleteFramebuffer(rgbFbo); Gl.deleteTexture(rgbTex)
+        val total = SystemClock.elapsedRealtime() - t0
+        Gl.checkError("still")
+        return StillOutput(processed.first, original?.first, total - processed.second - (original?.second ?: 0), processed.second + (original?.second ?: 0))
+    }
+
+    /** Returns the bitmap and the readback time in ms. */
+    private fun finishPass(
+        src: Int, srcW: Int, srcH: Int, outW: Int, outH: Int, rotation: Int, mirror: Boolean,
+        spatial: SpatialParams, lut: Lut3D, seed: Int, original: Boolean,
+    ): Pair<Bitmap, Long> {
+        val outTex = Gl.texture2D(GLES30.GL_RGBA8, outW, outH, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null, GLES30.GL_NEAREST)
+        val outFbo = Gl.framebuffer(outTex)
+        GLES30.glViewport(0, 0, outW, outH)
+        GLES30.glUseProgram(finishProgram)
+        bindTex(0, src)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(finishProgram, "uSrc"), 0)
+        GLES30.glUniform2i(GLES30.glGetUniformLocation(finishProgram, "uSrcSize"), srcW, srcH)
+        GLES30.glUniformMatrix3fv(GLES30.glGetUniformLocation(finishProgram, "uUvMatrix"), 1, false, uvMatrix(rotation, mirror), 0)
+        look!!.set(
+            spatial, if (original) ShaderLibrary.LUT_OFF else ShaderLibrary.LUT_TETRAHEDRAL, lut.size, 1,
+            imageShortSide = min(outW, outH), seedValue = seed, ditherLsb = 1f,
+            enableGrain = !original, enableSharpen = !original,
+        )
+        Gl.drawQuad()
+        val t = SystemClock.elapsedRealtime()
+        val buf = ByteBuffer.allocateDirect(outW * outH * 4).order(ByteOrder.nativeOrder())
+        GLES30.glReadPixels(0, 0, outW, outH, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
+        buf.position(0)
+        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        bmp.copyPixelsFromBuffer(buf)
+        val readMs = SystemClock.elapsedRealtime() - t
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        Gl.deleteFramebuffer(outFbo); Gl.deleteTexture(outTex)
+        return bmp to readMs
+    }
+
+    private fun bindTex(unit: Int, tex: Int) {
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
+    }
+
+    fun release() = handler.post {
+        runCatching { pbuffer?.let { egl?.releaseSurface(it) }; egl?.release() }
+        thread.quitSafely()
+    }
+
+    companion object {
+        private const val TAG = "StillRenderer"
+        private val IDENTITY3 = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+
+        /**
+         * Maps output uv (u right, v down from the top of the upright photo) to source uv (t down
+         * from the top row of the sensor image). [rotation] is the clockwise rotation that makes the
+         * sensor image upright; [mirror] flips the result horizontally (front camera).
+         * Returned column-major for glUniformMatrix3fv.
+         */
+        fun uvMatrix(rotation: Int, mirror: Boolean): FloatArray {
+            val m = if (mirror) -1f else 1f
+            val k = if (mirror) 1f else 0f
+            // Row-major affine: s = a*u + b*v + c ; t = d*u + e*v + f, with u' = m*u + k.
+            val (row1, row2) = when (rotation) {
+                90 -> floatArrayOf(0f, 1f, 0f) to floatArrayOf(-m, 0f, 1f - k)
+                180 -> floatArrayOf(-m, 0f, 1f - k) to floatArrayOf(0f, -1f, 1f)
+                270 -> floatArrayOf(0f, -1f, 1f) to floatArrayOf(m, 0f, k)
+                else -> floatArrayOf(m, 0f, k) to floatArrayOf(0f, 1f, 0f)
+            }
+            return floatArrayOf(row1[0], row2[0], 0f, row1[1], row2[1], 0f, row1[2], row2[2], 1f)
+        }
+
+        /** Applies [uvMatrix] on the CPU (used by tests). */
+        fun mapUv(matrix: FloatArray, u: Float, v: Float): Pair<Float, Float> =
+            (matrix[0] * u + matrix[3] * v + matrix[6]) to (matrix[1] * u + matrix[4] * v + matrix[7])
+
+        private val VERTEX = """
+            #version 300 es
+            layout(location = 0) in vec2 aPos;
+            uniform mat3 uUvMatrix;
+            out vec2 vUv;
+            void main() {
+                // Output uv with v = 0 at the top row of the final image (first row read back is GL y=0).
+                vec2 uv = vec2(aPos.x * 0.5 + 0.5, aPos.y * 0.5 + 0.5);
+                vUv = (uUvMatrix * vec3(uv, 1.0)).xy;
+                gl_Position = vec4(aPos, 0.0, 1.0);
+            }
+        """.trimIndent()
+
+        private val YUV_FRAGMENT = """
+            #version 300 es
+            precision highp float;
+            uniform sampler2D uY;
+            uniform sampler2D uU;
+            uniform sampler2D uV;
+            in vec2 vUv;
+            out vec4 fragColor;
+            void main() {
+                // Camera2 YUV_420_888 for stills is JFIF: full-range BT.601.
+                float y = texture(uY, vUv).r;
+                float u = texture(uU, vUv).r - 0.5;
+                float v = texture(uV, vUv).r - 0.5;
+                vec3 rgb = vec3(y + 1.402 * v, y - 0.344136 * u - 0.714136 * v, y + 1.772 * u);
+                fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+            }
+        """.trimIndent()
+
+        private val FINISH_FRAGMENT = "#version 300 es\n" + ShaderLibrary.COMMON + "\n" + """
+            uniform sampler2D uSrc;
+            uniform ivec2 uSrcSize;
+            in vec2 vUv;
+            out vec4 fragColor;
+            vec3 px(ivec2 p) { return texelFetch(uSrc, clamp(p, ivec2(0), uSrcSize - 1), 0).rgb; }
+            void main() {
+                ivec2 p = clamp(ivec2(floor(vUv * vec2(uSrcSize))), ivec2(0), uSrcSize - 1);
+                vec3 c = px(p);
+                vec3 blur = (c * 4.0 + px(p + ivec2(1, 0)) + px(p - ivec2(1, 0)) + px(p + ivec2(0, 1)) + px(p - ivec2(0, 1))) / 8.0;
+                fragColor = vec4(finish(c, blur, gl_FragCoord.xy), 1.0);
+            }
+        """.trimIndent()
+    }
+}
