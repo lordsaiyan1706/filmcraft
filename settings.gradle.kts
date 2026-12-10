@@ -21,5 +21,5 @@ rootProject.name = "FilmCraft"
 //include(":camera:core")
 include(":image-engine:core")
 //include(":image-engine:gpu")
-//include(":recipe:engine")
+include(":recipe:engine")
 //include(":storage")
