@@ -1,0 +1,83 @@
+package com.filmcraft.app.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.filmcraft.app.camera.CameraViewModel
+import com.filmcraft.design.FcChip
+import com.filmcraft.design.FcColors
+import com.filmcraft.design.FcType
+import com.filmcraft.storage.GridMode
+
+@Composable
+fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit) {
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val s = ui.settings
+    val supports60 = ui.module?.let { com.filmcraft.camera.controls.RequestPlanner.supports60Fps(it) } ?: false
+    Column(Modifier.fillMaxSize().background(FcColors.Ink).safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("‹", style = FcType.Title, modifier = Modifier.clickable(onClick = onBack).padding(end = 16.dp))
+            Text("Settings", style = FcType.Title)
+        }
+        Section("VIEWFINDER")
+        Text("Grid", style = FcType.Body)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            GridMode.entries.forEach { g -> FcChip(g.name, s.grid == g, { vm.updateSettings { it.copy(grid = g) } }) }
+        }
+        Toggle("Live histogram (of the processed image)", s.histogram) { v -> vm.updateSettings { it.copy(histogram = v) } }
+        Toggle("Focus peaking", s.focusPeaking) { v -> vm.updateSettings { it.copy(focusPeaking = v) } }
+        Toggle("Highlight zebra", s.zebra) { v -> vm.updateSettings { it.copy(zebra = v) } }
+        Text("Preview frame rate", style = FcType.Body, modifier = Modifier.padding(top = 8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            FcChip("30", s.targetFps == 30, { vm.updateSettings { it.copy(targetFps = 30) } })
+            FcChip("60", s.targetFps == 60, { vm.updateSettings { it.copy(targetFps = 60) } }, enabled = supports60)
+        }
+        Text(
+            if (supports60) "60 fps is requested from the camera; the performance overlay shows the rate actually delivered."
+            else "This camera does not advertise a 60 fps AE range at preview size.",
+            style = FcType.Caption,
+        )
+        Section("CAPTURE")
+        Toggle("Save RAW (DNG) alongside JPEG", s.rawEnabled, enabled = ui.rawAvailable) { v -> vm.updateSettings { it.copy(rawEnabled = v) } }
+        Toggle("Also keep an unprocessed JPEG of each shot", s.keepOriginal) { v -> vm.updateSettings { it.copy(keepOriginal = v) } }
+        Text("JPEG quality", style = FcType.Body, modifier = Modifier.padding(top = 8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            listOf(85, 92, 95, 98).forEach { q -> FcChip("$q", s.jpegQuality == q, { vm.updateSettings { it.copy(jpegQuality = q) } }) }
+        }
+        Section("DIAGNOSTICS")
+        Toggle("Performance overlay (measured)", s.perfOverlay) { v -> vm.updateSettings { it.copy(perfOverlay = v) } }
+        Text("Camera capability report", style = FcType.Body.copy(color = FcColors.Amber), modifier = Modifier.clickable(onClick = onAudit).padding(vertical = 12.dp))
+        Text("FilmCraft colour is an original engine. Film looks are inspired approximations and are not affiliated with any film or camera manufacturer.", style = FcType.Caption, modifier = Modifier.padding(top = 24.dp))
+    }
+}
+
+@Composable
+private fun Section(title: String) = Text(title, style = FcType.Label, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
+
+@Composable
+private fun Toggle(label: String, value: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = FcType.Body.copy(color = if (enabled) FcColors.Paper else FcColors.Faint), modifier = Modifier.weight(1f))
+        Switch(
+            checked = value && enabled, onCheckedChange = onChange, enabled = enabled,
+            colors = SwitchDefaults.colors(checkedTrackColor = FcColors.Amber, checkedThumbColor = FcColors.Ink),
+        )
+    }
+}

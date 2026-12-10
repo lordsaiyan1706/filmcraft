@@ -1,0 +1,48 @@
+package com.filmcraft.app.camera
+
+import android.net.Uri
+import com.filmcraft.camera.capabilities.CameraModule
+import com.filmcraft.camera.capabilities.Facing
+import com.filmcraft.camera.capabilities.LensOption
+import com.filmcraft.camera.controls.CaptureControls
+import com.filmcraft.camera.controls.RequestPlan
+import com.filmcraft.camera.perf.PerfSnapshot
+import com.filmcraft.camera.session.LiveMetadata
+import com.filmcraft.camera.session.SessionState
+import com.filmcraft.gpu.Histogram
+import com.filmcraft.recipe.Recipe
+import com.filmcraft.recipe.WbPlan
+import com.filmcraft.storage.AppSettings
+
+enum class ManualParam { ISO, SHUTTER, EV, FOCUS }
+
+data class CameraUiState(
+    val facing: Facing = Facing.BACK,
+    val lenses: List<LensOption> = emptyList(),
+    val activeLens: LensOption? = null,
+    val module: CameraModule? = null,
+    val session: SessionState = SessionState.Closed,
+    val controls: CaptureControls = CaptureControls(),
+    val plan: RequestPlan? = null,
+    val wbPlan: WbPlan? = null,
+    val recipe: Recipe? = null,
+    val lookReady: Boolean = false,
+    val settings: AppSettings = AppSettings(),
+    val remainingShots: Long = 0,
+    val lastPhotoUri: Uri? = null,
+    val capturing: Boolean = false,
+    val processing: Int = 0,
+    val message: String? = null,
+    val manualParam: ManualParam? = null,
+    val hasFront: Boolean = false,
+    val rawAvailable: Boolean = false,
+    val previewAspect: Float = 3f / 4f,
+) {
+    val warnings: List<String> get() = plan?.warnings.orEmpty()
+}
+
+data class ViewfinderInfo(
+    val live: LiveMetadata = LiveMetadata(),
+    val histogram: Histogram? = null,
+    val perf: PerfSnapshot = PerfSnapshot(),
+)

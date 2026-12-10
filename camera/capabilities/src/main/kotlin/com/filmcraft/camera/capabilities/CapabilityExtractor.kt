@@ -114,6 +114,8 @@ class CapabilityExtractor(private val manager: CameraManager) {
             maxRegionsAwb = c.safe(CameraCharacteristics.CONTROL_MAX_REGIONS_AWB) ?: 0,
             aeTargetFpsRanges = c.safe(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.map { IntRangeS(it.lower, it.upper) } ?: emptyList(),
             flashAvailable = c.safe(CameraCharacteristics.FLASH_INFO_AVAILABLE) ?: false,
+            aeLockAvailable = c.safe(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) ?: false,
+            awbLockAvailable = c.safe(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) ?: false,
             oisModes = c.safe(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)?.map { if (it == 1) "ON" else "OFF" } ?: emptyList(),
             videoStabilizationModes = c.safe(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)?.map { it.toString() } ?: emptyList(),
             noiseReductionModes = c.safe(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)?.map { nrModeName(it) } ?: emptyList(),

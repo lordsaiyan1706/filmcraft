@@ -1,0 +1,521 @@
+package com.filmcraft.app.camera
+
+import android.content.Context
+import android.net.Uri
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
+import android.view.Surface
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.filmcraft.camera.capabilities.CameraCapabilityRepository
+import com.filmcraft.camera.capabilities.CameraModule
+import com.filmcraft.camera.capabilities.Facing
+import com.filmcraft.camera.capabilities.Fmt
+import com.filmcraft.camera.capabilities.LensOption
+import com.filmcraft.camera.capabilities.LensStrategy
+import com.filmcraft.camera.capabilities.SizeI
+import com.filmcraft.camera.controls.CaptureControls
+import com.filmcraft.camera.controls.ExposureMode
+import com.filmcraft.camera.controls.ExposureScales
+import com.filmcraft.camera.controls.FlashMode
+import com.filmcraft.camera.controls.FocusMode
+import com.filmcraft.camera.controls.Metering
+import com.filmcraft.camera.controls.MeteringMapper
+import com.filmcraft.camera.controls.NormPoint
+import com.filmcraft.camera.controls.RecipeCaptureInputs
+import com.filmcraft.camera.controls.RequestPlan
+import com.filmcraft.camera.controls.RequestPlanner
+import com.filmcraft.camera.perf.CaptureTiming
+import com.filmcraft.camera.perf.PerformanceMonitor
+import com.filmcraft.camera.session.Camera2Session
+import com.filmcraft.camera.session.CapturedStill
+import com.filmcraft.camera.session.SessionSpec
+import com.filmcraft.camera.session.SessionState
+import com.filmcraft.engine.film.FilmProfiles
+import com.filmcraft.engine.lut.Lut3D
+import com.filmcraft.engine.lut.LutBaker
+import com.filmcraft.engine.pipeline.SpatialParams
+import com.filmcraft.gpu.OverlayOptions
+import com.filmcraft.gpu.PreviewRenderer
+import com.filmcraft.gpu.StillInput
+import com.filmcraft.gpu.StillRenderer
+import com.filmcraft.recipe.BuiltInRecipes
+import com.filmcraft.recipe.HalAwb
+import com.filmcraft.recipe.Recipe
+import com.filmcraft.recipe.RecipeCompiler
+import com.filmcraft.recipe.RenderContext
+import com.filmcraft.recipe.WbHalSupport
+import com.filmcraft.recipe.WbPlan
+import com.filmcraft.recipe.WhiteBalancePlanner
+import com.filmcraft.storage.AppSettings
+import com.filmcraft.storage.ExportMetadata
+import com.filmcraft.storage.PhotoExporter
+import com.filmcraft.storage.SettingsRepository
+import com.filmcraft.storage.StorageEstimator
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+import kotlin.math.abs
+import kotlin.random.Random
+
+/** Everything needed to render a frame: compiled recipe + baked LUT + the capture plan it matches. */
+private data class Look(val key: LookKey, val lut: Lut3D, val spatial: SpatialParams, val recipe: Recipe)
+private data class LookKey(val recipe: Recipe, val drStops: Int, val engineWb: Any?)
+private data class Applied(val plan: RequestPlan, val look: Look)
+
+@HiltViewModel
+class CameraViewModel @Inject constructor(
+    private val context: Context,
+    private val capabilities: CameraCapabilityRepository,
+    private val session: Camera2Session,
+    private val preview: PreviewRenderer,
+    private val still: StillRenderer,
+    private val exporter: PhotoExporter,
+    private val settingsRepo: SettingsRepository,
+    private val storage: StorageEstimator,
+    private val perf: PerformanceMonitor,
+) : ViewModel() {
+
+    private val _ui = MutableStateFlow(CameraUiState())
+    val ui: StateFlow<CameraUiState> = _ui.asStateFlow()
+
+    val viewfinder: StateFlow<ViewfinderInfo> = combine(session.live, preview.histogram, perf.snapshot) { live, hist, p ->
+        ViewfinderInfo(live, hist, p)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ViewfinderInfo())
+
+    private var resumed = false
+    private var surfaceReady = false
+    private var permissionGranted = false
+    private var openedCameraId: String? = null
+    private var openJob: Job? = null
+    private var bakeJob: Job? = null
+    private var cameraSurface: Surface? = null
+    private var deviceOrientation = 0
+    private var triggerCounter = 0L
+    @Volatile private var applied: Applied? = null
+    private var lookCache: Look? = null
+    private val processing = Semaphore(1)
+    private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
+
+    init {
+        viewModelScope.launch { session.state.collect { st -> _ui.update { it.copy(session = st) } } }
+        viewModelScope.launch {
+            settingsRepo.settings.collect { s -> onSettings(s) }
+        }
+        viewModelScope.launch { loadLenses() }
+        viewModelScope.launch { samplePerformance() }
+        registerThermal()
+    }
+
+    // ---------------------------------------------------------------- lifecycle / surfaces
+
+    fun onPermission(granted: Boolean) {
+        permissionGranted = granted
+        ensureOpen()
+    }
+
+    fun onResume() {
+        resumed = true
+        ensureOpen()
+    }
+
+    fun onPause() {
+        resumed = false
+        openJob?.cancel()
+        viewModelScope.launch { session.close(); openedCameraId = null }
+    }
+
+    fun onViewfinderSurface(surface: Surface?, width: Int, height: Int) {
+        preview.setOutput(surface, width, height)
+        surfaceReady = surface != null
+        if (surfaceReady) ensureOpen()
+    }
+
+    fun onDeviceOrientation(degrees: Int) {
+        deviceOrientation = degrees
+    }
+
+    // ---------------------------------------------------------------- lenses
+
+    private suspend fun loadLenses() {
+        try {
+            val back = capabilities.lensOptions(Facing.BACK)
+            val front = capabilities.lensOptions(Facing.FRONT)
+            val s = settingsRepo.settings.first()
+            val facing = if (back.isNotEmpty()) Facing.BACK else Facing.FRONT
+            val list = if (facing == Facing.BACK) back else front
+            val lens = list.firstOrNull { it.key == s.lastLensKey } ?: list.firstOrNull { it.label == "1" } ?: list.firstOrNull()
+            _ui.update { it.copy(facing = facing, lenses = list, activeLens = lens, hasFront = front.isNotEmpty()) }
+            if (lens == null) _ui.update { it.copy(message = "No usable camera found") }
+            ensureOpen()
+        } catch (t: Throwable) {
+            Log.e(TAG, "capability discovery failed", t)
+            _ui.update { it.copy(message = "Camera discovery failed: ${t.message}") }
+        }
+    }
+
+    fun selectLens(index: Int) {
+        val lens = _ui.value.lenses.getOrNull(index) ?: return
+        if (lens.key == _ui.value.activeLens?.key) return
+        val sameDevice = lens.openCameraId == openedCameraId && lens.strategy == LensStrategy.LOGICAL_ZOOM &&
+            _ui.value.activeLens?.strategy == LensStrategy.LOGICAL_ZOOM && _ui.value.session is SessionState.Active
+        _ui.update { it.copy(activeLens = lens, controls = it.controls.copy(focus = FocusMode.Continuous)) }
+        viewModelScope.launch { settingsRepo.update { it.copy(lastLensKey = lens.key) } }
+        if (sameDevice) {
+            // Logical camera: only the zoom ratio changes, the session stays up.
+            refresh()
+        } else {
+            openedCameraId = null
+            ensureOpen(force = true)
+        }
+    }
+
+    fun switchFacing() {
+        viewModelScope.launch {
+            val newFacing = if (_ui.value.facing == Facing.BACK) Facing.FRONT else Facing.BACK
+            val list = capabilities.lensOptions(newFacing)
+            if (list.isEmpty()) return@launch
+            val lens = list.firstOrNull { it.label == "1" } ?: list.first()
+            _ui.update { it.copy(facing = newFacing, lenses = list, activeLens = lens, controls = it.controls.copy(focus = FocusMode.Continuous)) }
+            openedCameraId = null
+            ensureOpen(force = true)
+        }
+    }
+
+    private fun ensureOpen(force: Boolean = false) {
+        val lens = _ui.value.activeLens ?: return
+        if (!resumed || !surfaceReady || !permissionGranted) return
+        if (!force && openedCameraId == lens.openCameraId && _ui.value.session is SessionState.Active) return
+        openJob?.cancel()
+        openJob = viewModelScope.launch {
+            try {
+                openLens(lens)
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                Log.e(TAG, "open failed", t)
+                _ui.update { it.copy(message = (it.session as? SessionState.Error)?.message ?: "Could not open camera: ${t.message}") }
+            }
+        }
+    }
+
+    private suspend fun openLens(lens: LensOption) {
+        val module = capabilities.module(lens.openCameraId) ?: error("Unknown camera ${lens.openCameraId}")
+        val st = preview.cameraTexture()
+        val previewSize = choosePreviewSize(module)
+        val rotated = module.sensorOrientation % 180 != 0
+        st.setDefaultBufferSize(previewSize.width, previewSize.height)
+        preview.setInput(previewSize.width, previewSize.height, rotated)
+        val surface = cameraSurface ?: Surface(st).also { cameraSurface = it }
+        val settings = _ui.value.settings
+        val rawAvailable = module.supportsRaw && module.stream(Fmt.RAW_SENSOR) != null
+        val yuv = chooseStillSize(module)
+        val raw = if (settings.rawEnabled && rawAvailable) module.stream(Fmt.RAW_SENSOR)?.max else null
+        _ui.update { it.copy(module = module, rawAvailable = rawAvailable, previewAspect = previewAspect(previewSize, rotated)) }
+        // Plan first so the session starts streaming with the right settings.
+        refresh(applyNow = true)
+        val streams = session.open(SessionSpec(lens, module, surface, previewSize, yuv, raw))
+        openedCameraId = lens.openCameraId
+        if (streams.notes.isNotEmpty()) _ui.update { it.copy(message = streams.notes.joinToString()) }
+        refresh()
+    }
+
+    private fun previewAspect(size: SizeI, rotated: Boolean): Float =
+        if (rotated) size.height.toFloat() / size.width else size.width.toFloat() / size.height
+
+    /** 4:3 preview stream no larger than ~1920x1440 (GPU cost scales with this). */
+    private fun choosePreviewSize(m: CameraModule): SizeI {
+        val sizes = (m.stream(Fmt.PRIVATE)?.sizes ?: m.stream(Fmt.YUV_420_888)?.sizes).orEmpty()
+        val fourThree = sizes.filter { abs(it.aspect - 4.0 / 3.0) < 0.01 && it.width <= 1920 && it.height <= 1440 }
+        return fourThree.maxByOrNull { it.pixels }
+            ?: sizes.filter { it.width <= 1920 }.minByOrNull { abs(it.aspect - 4.0 / 3.0) * 10 - it.pixels / 1e7 }
+            ?: SizeI(1440, 1080)
+    }
+
+    /** Largest 4:3 YUV size for processed stills (default sensor mode). */
+    private fun chooseStillSize(m: CameraModule): SizeI? {
+        val sizes = m.stream(Fmt.YUV_420_888)?.sizes.orEmpty()
+        return sizes.filter { abs(it.aspect - 4.0 / 3.0) < 0.01 }.maxByOrNull { it.pixels } ?: sizes.maxByOrNull { it.pixels }
+    }
+
+    // ---------------------------------------------------------------- settings / recipe
+
+    private fun onSettings(s: AppSettings) {
+        val prev = _ui.value.settings
+        val recipe = BuiltInRecipes.byId(s.activeRecipeId) ?: BuiltInRecipes.DEFAULT
+        _ui.update {
+            it.copy(
+                settings = s, recipe = recipe,
+                controls = it.controls.copy(targetFps = s.targetFps),
+                remainingShots = storage.remainingShots(s.avgJpegBytes + if (s.rawEnabled) StorageEstimator.DEFAULT_DNG_BYTES else 0),
+            )
+        }
+        preview.setOverlays(OverlayOptions(focusPeaking = s.focusPeaking, zebra = s.zebra))
+        preview.setAnalysisEnabled(s.histogram)
+        refresh()
+        if (prev.rawEnabled != s.rawEnabled && openedCameraId != null) {
+            openedCameraId = null
+            ensureOpen(force = true)
+        }
+    }
+
+    fun selectRecipe(id: String) {
+        viewModelScope.launch { settingsRepo.update { it.copy(activeRecipeId = id) } }
+    }
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        viewModelScope.launch { settingsRepo.update(transform) }
+    }
+
+    private fun wbSupport(m: CameraModule): WbHalSupport {
+        val modes = m.awbModes.mapNotNull {
+            when (it) {
+                "AUTO" -> HalAwb.AUTO; "DAYLIGHT" -> HalAwb.DAYLIGHT; "CLOUDY_DAYLIGHT" -> HalAwb.CLOUDY; "SHADE" -> HalAwb.SHADE
+                "INCANDESCENT" -> HalAwb.INCANDESCENT; "FLUORESCENT" -> HalAwb.FLUORESCENT; "WARM_FLUORESCENT" -> HalAwb.WARM_FLUORESCENT
+                else -> null
+            }
+        }.toSet()
+        val cct = m.colorTemperatureRange?.takeIf { "CCT" in m.colorCorrectionModes }?.let { it.lower.toDouble()..it.upper.toDouble() }
+        return WbHalSupport(modes, cct)
+    }
+
+    /**
+     * Recomputes the capture plan from (module, controls, recipe) and, when the look changes
+     * (recipe, applied DR or engine-side WB), re-bakes the LUT. Plan and LUT are applied together
+     * so the preview never shows a DR exposure shift without its matching compensation.
+     */
+    private fun refresh(applyNow: Boolean = false) {
+        val st = _ui.value
+        val module = st.module ?: return
+        val lens = st.activeLens ?: return
+        val recipe = st.recipe ?: return
+        val wb = WhiteBalancePlanner.plan(recipe.whiteBalance, wbSupport(module))
+        val mapper = module.activeArray?.let {
+            MeteringMapper(it, module.sensorOrientation, mirrored = module.facing == Facing.FRONT,
+                zoomRatio = if (lens.strategy == LensStrategy.LOGICAL_ZOOM) lens.zoomRatio else 1f)
+        }
+        val plan = RequestPlanner.plan(
+            module, st.controls, RecipeCaptureInputs(recipe.dynamicRange, recipe.exposureBias, wb), mapper,
+            zoomRatio = if (lens.strategy == LensStrategy.LOGICAL_ZOOM) lens.zoomRatio else null,
+        )
+        _ui.update { it.copy(plan = plan, wbPlan = wb) }
+        val key = LookKey(recipe, plan.appliedDrStops, wb.engineCorrection)
+        val cached = lookCache
+        if (cached != null && cached.key == key) {
+            applied = Applied(plan, cached)
+            session.update(plan)
+            return
+        }
+        if (applyNow && cached != null) session.update(plan)
+        bakeJob?.cancel()
+        bakeJob = viewModelScope.launch {
+            val look = withContext(Dispatchers.Default) {
+                val t0 = SystemClock.elapsedRealtime()
+                val compiled = RecipeCompiler.compile(recipe, RenderContext(appliedDrStops = plan.appliedDrStops, engineWb = wb.engineCorrection))
+                val lut = LutBaker.bake(compiled.color, Lut3D.DEFAULT_SIZE, threads = BAKE_THREADS)
+                perf.onLutBake(SystemClock.elapsedRealtime() - t0)
+                Look(key, lut, compiled.spatial, recipe)
+            }
+            if (!isActive) return@launch
+            lookCache = look
+            preview.setLut(look.lut)
+            preview.setSpatial(look.spatial)
+            applied = Applied(plan, look)
+            session.update(plan)
+            _ui.update { it.copy(lookReady = true) }
+        }
+    }
+
+    // ---------------------------------------------------------------- controls
+
+    fun updateControls(transform: (CaptureControls) -> CaptureControls) {
+        _ui.update { it.copy(controls = transform(it.controls)) }
+        refresh()
+    }
+
+    fun setExposureMode(mode: ExposureMode) {
+        val live = viewfinder.value.live
+        val module = _ui.value.module
+        updateControls { c ->
+            if (mode == ExposureMode.MANUAL && c.exposureMode != ExposureMode.MANUAL && module != null) {
+                // Manual starts from what auto exposure was doing, snapped to standard stops.
+                val isos = ExposureScales.isoValues(module)
+                val shutters = ExposureScales.shutterSpeeds(module)
+                val iso = live.iso?.let { (it * (1 shl (_ui.value.plan?.appliedDrStops ?: 0))) } ?: c.iso
+                c.copy(
+                    exposureMode = mode,
+                    iso = if (isos.isEmpty()) c.iso else ExposureScales.nearestIso(isos, iso),
+                    exposureTimeNs = live.exposureTimeNs?.let { if (shutters.isEmpty()) it else ExposureScales.nearest(shutters, it) } ?: c.exposureTimeNs,
+                )
+            } else c.copy(exposureMode = mode)
+        }
+        _ui.update { it.copy(manualParam = if (mode == ExposureMode.MANUAL) ManualParam.SHUTTER else null) }
+    }
+
+    fun selectManualParam(p: ManualParam?) = _ui.update { it.copy(manualParam = if (it.manualParam == p) null else p) }
+
+    fun onTapToFocus(x: Float, y: Float) {
+        val point = NormPoint(x, y)
+        updateControls { c ->
+            c.copy(
+                focus = if (c.focus is FocusMode.Manual) c.focus else FocusMode.Locked(point, ++triggerCounter),
+                meteringPoint = if (c.metering != Metering.MULTI) point else c.meteringPoint,
+            )
+        }
+    }
+
+    fun resetFocus() = updateControls { it.copy(focus = FocusMode.Continuous, meteringPoint = null) }
+
+    /** Tap-and-drag exposure: [deltaEv] is added to compensation in auto mode. */
+    fun adjustExposure(deltaEv: Float) {
+        val m = _ui.value.module ?: return
+        val range = m.evCompensationRange ?: return
+        val step = m.evCompensationStep ?: return
+        if (range.lower == 0 && range.upper == 0) return
+        updateControls { c ->
+            val ev = (c.evCompensation + deltaEv).coerceIn(range.lower * step, range.upper * step)
+            c.copy(evCompensation = ev)
+        }
+    }
+
+    fun cycleFlash() = updateControls {
+        it.copy(flash = FlashMode.entries[(it.flash.ordinal + 1) % FlashMode.entries.size])
+    }
+
+    fun cycleMetering() = updateControls {
+        it.copy(metering = Metering.entries[(it.metering.ordinal + 1) % Metering.entries.size])
+    }
+
+    fun clearMessage() = _ui.update { it.copy(message = null) }
+
+    // ---------------------------------------------------------------- capture
+
+    fun capture() {
+        val st = _ui.value
+        val pair = applied ?: return
+        val lens = st.activeLens ?: return
+        val module = st.module ?: return
+        if (st.capturing || st.processing >= MAX_PENDING) return
+        _ui.update { it.copy(capturing = true) }
+        val t0 = SystemClock.elapsedRealtime()
+        val rotation = stillRotation(module.sensorOrientation, deviceOrientation, module.facing)
+        val wantRaw = st.settings.rawEnabled && st.rawAvailable
+        viewModelScope.launch {
+            val shot = try {
+                session.capture(pair.plan, rotation, lens.label, lens.equivalentFocalMm, wantRaw)
+            } catch (t: Throwable) {
+                Log.e(TAG, "capture failed", t)
+                _ui.update { it.copy(capturing = false, message = "Capture failed: ${t.message}") }
+                return@launch
+            }
+            _ui.update { it.copy(capturing = false, processing = it.processing + 1) }
+            launch(Dispatchers.Default) {
+                try {
+                    processing.withPermit { process(shot, pair, st.settings, t0) }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "processing failed", t)
+                    _ui.update { it.copy(message = "Saving failed: ${t.message}") }
+                } finally {
+                    _ui.update { it.copy(processing = it.processing - 1) }
+                }
+            }
+        }
+    }
+
+    private suspend fun process(shot: CapturedStill, pair: Applied, settings: AppSettings, t0: Long) {
+        val f = shot.yuv
+        val out = still.render(
+            StillInput(f.width, f.height, f.y, f.u, f.v), pair.look.lut, pair.look.spatial,
+            shot.metadata.rotationDegrees, mirror = false, seed = Random.nextInt(), alsoOriginal = settings.keepOriginal,
+        )
+        val m = shot.metadata
+        val recipe = pair.look.recipe
+        val profile = FilmProfiles.byId(recipe.film.profileId)?.displayName ?: recipe.film.profileId
+        val exportMeta = ExportMetadata(
+            wallTimeMs = m.wallTimeMs, iso = m.iso, exposureTimeNs = m.exposureTimeNs, aperture = m.aperture,
+            focalLengthMm = m.focalLengthMm, equivalentFocalMm = m.equivalentFocalMm,
+            lensDescription = "${android.os.Build.MODEL} ${m.lensLabel}x (camera ${m.cameraId}${m.physicalId?.let { "/$it" } ?: ""})",
+            flashFired = m.flashFired, recipeName = recipe.name, profileName = profile, recipeId = recipe.id,
+        )
+        val base = PhotoExporter.baseName(m.wallTimeMs)
+        val saveStart = SystemClock.elapsedRealtime()
+        val saved = exporter.saveJpeg(out.processed, settings.jpegQuality, exportMeta, base)
+        out.original?.let { exporter.saveJpeg(it, settings.jpegQuality, exportMeta, base, "_original") }
+        shot.dng?.let { exporter.saveDng(it, base, m.wallTimeMs) }
+        val saveMs = SystemClock.elapsedRealtime() - saveStart
+        val w = out.processed.width; val h = out.processed.height
+        out.processed.recycle(); out.original?.recycle()
+        perf.onCapture(
+            CaptureTiming(
+                acquisitionMs = shot.acquisitionMs, processingMs = out.gpuMs + out.readbackMs, encodeAndSaveMs = saveMs,
+                totalMs = SystemClock.elapsedRealtime() - t0, width = w, height = h,
+            ),
+        )
+        val avg = (settings.avgJpegBytes * 0.8 + saved.bytes * 0.2).toLong()
+        settingsRepo.update { it.copy(avgJpegBytes = avg) }
+        _ui.update { it.copy(lastPhotoUri = saved.uri) }
+    }
+
+    fun lastPhoto(): Uri? = _ui.value.lastPhotoUri
+
+    // ---------------------------------------------------------------- performance / thermal
+
+    private suspend fun samplePerformance() {
+        while (true) {
+            delay(1000)
+            val s = preview.stats.value
+            perf.onRender(s.fps, s.cpuMs, s.gpuMs)
+            perf.onCameraFps(session.live.value.cameraFps)
+            perf.sampleMemory()
+        }
+    }
+
+    private fun registerThermal() {
+        val pm = context.getSystemService(PowerManager::class.java) ?: return
+        val l = PowerManager.OnThermalStatusChangedListener { status ->
+            perf.onThermal(status)
+            val severe = status >= PowerManager.THERMAL_STATUS_SEVERE
+            // Graceful degradation: drop to 30 fps and stop histogram analysis under thermal pressure.
+            preview.setAnalysisEnabled(!severe && _ui.value.settings.histogram)
+            perf.onQualityLevel(if (severe) "reduced (thermal)" else "full")
+            if (severe && _ui.value.controls.targetFps > 30) updateControls { it.copy(targetFps = 30) }
+            else if (!severe && _ui.value.controls.targetFps != _ui.value.settings.targetFps) updateControls { it.copy(targetFps = _ui.value.settings.targetFps) }
+        }
+        pm.addThermalStatusListener(context.mainExecutor, l)
+        thermalListener = l
+    }
+
+    override fun onCleared() {
+        thermalListener?.let { context.getSystemService(PowerManager::class.java)?.removeThermalStatusListener(it) }
+        viewModelScope.launch { session.close() }
+        super.onCleared()
+    }
+
+    companion object {
+        private const val TAG = "CameraViewModel"
+        private const val MAX_PENDING = 3
+        private val BAKE_THREADS = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+
+        /** Clockwise rotation that makes the sensor image upright for the current device orientation. */
+        fun stillRotation(sensorOrientation: Int, deviceOrientation: Int, facing: Facing): Int {
+            val dev = ((deviceOrientation + 45) / 90 * 90) % 360
+            val signed = if (facing == Facing.FRONT) -dev else dev
+            return ((sensorOrientation + signed) % 360 + 360) % 360
+        }
+    }
+}

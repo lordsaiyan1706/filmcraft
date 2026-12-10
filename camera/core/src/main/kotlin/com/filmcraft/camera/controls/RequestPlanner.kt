@@ -186,11 +186,11 @@ object RequestPlanner {
 
         return RequestPlan(
             ae = ae, sensitivity = sensitivity, exposureTimeNs = exposureTime, frameDurationNs = frameDuration,
-            aeCompensationIndex = aeIndex, aeLock = controls.aeLock && exposureMode == ExposureMode.AUTO, aeRegions = aeRegions,
+            aeCompensationIndex = aeIndex, aeLock = controls.aeLock && exposureMode == ExposureMode.AUTO && module.aeLockAvailable, aeRegions = aeRegions,
             af = af, focusDistance = focusDistance, afRegions = afRegions, afTriggerId = triggerId,
             awb = awb, cctKelvin = recipe.wb.halKelvin?.roundToInt()?.takeIf { awb == HalAwb.CCT },
             cctTint = recipe.wb.halTint?.roundToInt()?.takeIf { awb == HalAwb.CCT },
-            awbLock = controls.awbLock, flash = flash, zoomRatio = zoomRatio, fpsRange = fps, ois = ois,
+            awbLock = controls.awbLock && module.awbLockAvailable, flash = flash, zoomRatio = zoomRatio, fpsRange = fps, ois = ois,
             appliedDrStops = appliedDr, effectiveIso = effectiveIso, warnings = warnings,
         )
     }

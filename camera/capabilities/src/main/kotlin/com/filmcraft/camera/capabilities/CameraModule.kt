@@ -79,6 +79,8 @@ data class CameraModule(
     val maxRegionsAwb: Int = 0,
     val aeTargetFpsRanges: List<IntRangeS> = emptyList(),
     val flashAvailable: Boolean = false,
+    val aeLockAvailable: Boolean = false,
+    val awbLockAvailable: Boolean = false,
     val oisModes: List<String> = emptyList(),
     val videoStabilizationModes: List<String> = emptyList(),
     val noiseReductionModes: List<String> = emptyList(),
