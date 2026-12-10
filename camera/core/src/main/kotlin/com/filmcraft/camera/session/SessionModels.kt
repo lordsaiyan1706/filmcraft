@@ -1,0 +1,83 @@
+package com.filmcraft.camera.session
+
+import android.view.Surface
+import com.filmcraft.camera.capabilities.CameraModule
+import com.filmcraft.camera.capabilities.LensOption
+import com.filmcraft.camera.capabilities.SizeI
+
+/** What to configure when opening a camera. */
+data class SessionSpec(
+    val lens: LensOption,
+    val module: CameraModule,
+    val previewSurface: Surface,
+    val previewSize: SizeI,
+    /** Processed-still source (YUV_420_888). */
+    val yuvSize: SizeI?,
+    /** DNG source (RAW_SENSOR), when RAW capture is enabled and supported. */
+    val rawSize: SizeI?,
+)
+
+/** Streams actually configured (may be reduced from the spec by fallbacks). */
+data class ConfiguredStreams(val preview: SizeI, val yuv: SizeI?, val raw: SizeI?, val notes: List<String>)
+
+sealed interface SessionState {
+    data object Closed : SessionState
+    data class Opening(val lensKey: String) : SessionState
+    data class Active(val lensKey: String, val cameraId: String, val streams: ConfiguredStreams) : SessionState
+    data class Error(val message: String, val recoverable: Boolean) : SessionState
+}
+
+/** Per-frame metadata from the repeating request, published at ~15 Hz. */
+data class LiveMetadata(
+    val iso: Int? = null,
+    val exposureTimeNs: Long? = null,
+    val frameDurationNs: Long? = null,
+    val focusDistance: Float? = null,
+    val focalLengthMm: Float? = null,
+    val aperture: Float? = null,
+    val afState: String = "INACTIVE",
+    val aeState: String = "INACTIVE",
+    val awbState: String = "INACTIVE",
+    val lensMoving: Boolean = false,
+    /** Sensor actually streaming on a logical camera (CaptureResult LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID). */
+    val activePhysicalId: String? = null,
+    val zoomRatio: Float? = null,
+    val flashRequired: Boolean = false,
+    val cameraFps: Float = 0f,
+    val aeCompensationIndex: Int = 0,
+)
+
+/** Planar 8-bit YUV 4:2:0 copy of a still frame (full-range BT.601 / JFIF, as Camera2 delivers). */
+class YuvFrame(val width: Int, val height: Int, val y: ByteArray, val u: ByteArray, val v: ByteArray) {
+    val chromaWidth get() = (width + 1) / 2
+    val chromaHeight get() = (height + 1) / 2
+}
+
+/** Capture-time metadata needed for EXIF and the gallery. */
+data class CaptureMetadata(
+    val timestampNs: Long,
+    val wallTimeMs: Long,
+    val cameraId: String,
+    val physicalId: String?,
+    val lensLabel: String,
+    val iso: Int?,
+    val exposureTimeNs: Long?,
+    val focalLengthMm: Float?,
+    val equivalentFocalMm: Float?,
+    val aperture: Float?,
+    val focusDistance: Float?,
+    val flashFired: Boolean,
+    /** Clockwise rotation to apply to the sensor image to make it upright. */
+    val rotationDegrees: Int,
+    val mirror: Boolean,
+    val appliedDrStops: Int,
+)
+
+class CapturedStill(
+    val yuv: YuvFrame,
+    /** DNG bytes, already written from RAW_SENSOR + capture result. */
+    val dng: ByteArray?,
+    val metadata: CaptureMetadata,
+    /** ms from shutter press to frame data copied out of the camera buffers. */
+    val acquisitionMs: Long,
+)

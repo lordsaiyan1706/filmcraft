@@ -1,0 +1,472 @@
+package com.filmcraft.camera.session
+
+import android.annotation.SuppressLint
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureFailure
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.DngCreator
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.media.Image
+import android.media.ImageReader
+import android.media.ExifInterface
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.util.Log
+import com.filmcraft.camera.capabilities.SizeI
+import com.filmcraft.camera.controls.AePlan
+import com.filmcraft.camera.controls.RequestPlan
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * Owns the Camera2 device and capture session. All Camera2 callbacks run on a dedicated
+ * [HandlerThread]; public suspend functions are serialised by a mutex so open/close/capture can
+ * never interleave. The preview stream is consumed by the GPU renderer's SurfaceTexture, so
+ * nothing in here ever touches pixels on the preview path.
+ */
+@Singleton
+class Camera2Session @Inject constructor(private val manager: CameraManager) {
+    private val thread = HandlerThread("Camera2").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val executor = Executor { handler.post(it) }
+    private val mutex = Mutex()
+
+    private val _state = MutableStateFlow<SessionState>(SessionState.Closed)
+    val state: StateFlow<SessionState> = _state.asStateFlow()
+    private val _live = MutableStateFlow(LiveMetadata())
+    val live: StateFlow<LiveMetadata> = _live.asStateFlow()
+
+    private var device: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
+    private var spec: SessionSpec? = null
+    private var characteristics: CameraCharacteristics? = null
+    private var yuvReader: ImageReader? = null
+    private var rawReader: ImageReader? = null
+    @Volatile private var plan: RequestPlan? = null
+    private var lastTriggerId = 0L
+
+    // Still capture matching: images and results keyed by sensor timestamp.
+    private val pendingImages = ConcurrentHashMap<Long, Image>()
+    private val pendingRaw = ConcurrentHashMap<Long, Image>()
+    private val waiters = ConcurrentHashMap<Long, CompletableDeferred<Unit>>()
+
+    // Frame-rate measurement.
+    private var fpsWindowStart = 0L
+    private var fpsFrames = 0
+    private var lastFps = 0f
+    private var frameCounter = 0
+
+    /** Opens the camera in [newSpec], closing any current one. Returns the configured streams. */
+    suspend fun open(newSpec: SessionSpec): ConfiguredStreams = mutex.withLock {
+        closeLocked()
+        _state.value = SessionState.Opening(newSpec.lens.key)
+        try {
+            val dev = openDevice(newSpec.lens.openCameraId)
+            device = dev
+            characteristics = manager.getCameraCharacteristics(newSpec.lens.openCameraId)
+            spec = newSpec
+            val streams = configure(dev, newSpec)
+            _state.value = SessionState.Active(newSpec.lens.key, newSpec.lens.openCameraId, streams)
+            plan?.let { startRepeating(it) }
+            streams
+        } catch (t: Throwable) {
+            Log.e(TAG, "open failed", t)
+            closeLocked()
+            _state.value = SessionState.Error(describe(t), recoverable = t !is SecurityException)
+            throw t
+        }
+    }
+
+    suspend fun close() = mutex.withLock { closeLocked() }
+
+    /** Updates the repeating request. Cheap: no session reconfiguration. */
+    fun update(newPlan: RequestPlan) {
+        plan = newPlan
+        handler.post { if (session != null) startRepeating(newPlan) }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun openDevice(id: String): CameraDevice = suspendCancellableCoroutine { cont ->
+        try {
+            manager.openCamera(id, executor, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    if (cont.isActive) cont.resume(camera) else camera.close()
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    camera.close()
+                    if (cont.isActive) cont.resumeWithException(CameraAccessException(CameraAccessException.CAMERA_DISCONNECTED))
+                    else onDeviceLost("Camera disconnected (another app may be using it)", recoverable = true)
+                }
+
+                override fun onError(camera: CameraDevice, error: Int) {
+                    camera.close()
+                    val msg = deviceErrorName(error)
+                    if (cont.isActive) cont.resumeWithException(IllegalStateException(msg))
+                    else onDeviceLost(msg, recoverable = error != ERROR_CAMERA_DISABLED)
+                }
+            })
+        } catch (t: Throwable) {
+            if (cont.isActive) cont.resumeWithException(t)
+        }
+    }
+
+    private fun onDeviceLost(msg: String, recoverable: Boolean) {
+        Log.w(TAG, "device lost: $msg")
+        session = null; device = null
+        _state.value = SessionState.Error(msg, recoverable)
+    }
+
+    /**
+     * Configures outputs, trying progressively simpler stream combinations until the HAL accepts
+     * one (checked with isSessionConfigurationSupported where available, otherwise by attempting).
+     */
+    private suspend fun configure(dev: CameraDevice, s: SessionSpec): ConfiguredStreams {
+        val attempts = buildList {
+            add(Triple(s.yuvSize, s.rawSize, "requested"))
+            if (s.rawSize != null) add(Triple(s.yuvSize, null, "without RAW"))
+            if (s.yuvSize != null) add(Triple(s.previewSize, null, "YUV reduced to preview size"))
+            add(Triple(null, null, "preview only"))
+        }.distinct()
+        val notes = mutableListOf<String>()
+        for ((yuv, raw, label) in attempts) {
+            val yuvR = yuv?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.YUV_420_888, YUV_MAX_IMAGES) }
+            val rawR = raw?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.RAW_SENSOR, RAW_MAX_IMAGES) }
+            val outputs = buildList {
+                add(OutputConfiguration(s.previewSurface))
+                yuvR?.let { add(OutputConfiguration(it.surface)) }
+                rawR?.let { add(OutputConfiguration(it.surface)) }
+            }
+            val ok = try {
+                val created = createSession(dev, outputs)
+                session = created
+                true
+            } catch (t: Throwable) {
+                Log.w(TAG, "session config '$label' rejected: ${t.message}")
+                false
+            }
+            if (ok) {
+                yuvR?.setOnImageAvailableListener({ r -> r.acquireLatestImageSafe()?.let { stash(pendingImages, it) } }, handler)
+                rawR?.setOnImageAvailableListener({ r -> r.acquireLatestImageSafe()?.let { stash(pendingRaw, it) } }, handler)
+                yuvReader = yuvR; rawReader = rawR
+                if (label != "requested") notes += "Stream configuration fell back to: $label"
+                return ConfiguredStreams(s.previewSize, yuv, raw, notes)
+            }
+            yuvR?.close(); rawR?.close()
+        }
+        throw IllegalStateException("No supported stream configuration")
+    }
+
+    private suspend fun createSession(dev: CameraDevice, outputs: List<OutputConfiguration>): CameraCaptureSession =
+        suspendCancellableCoroutine { cont ->
+            val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor, object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) { if (cont.isActive) cont.resume(session) }
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    if (cont.isActive) cont.resumeWithException(IllegalStateException("onConfigureFailed"))
+                }
+            })
+            try {
+                val supported = runCatching { dev.isSessionConfigurationSupported(config) }.getOrDefault(true)
+                if (!supported) {
+                    cont.resumeWithException(IllegalStateException("isSessionConfigurationSupported=false"))
+                    return@suspendCancellableCoroutine
+                }
+                dev.createCaptureSession(config)
+            } catch (t: Throwable) {
+                if (cont.isActive) cont.resumeWithException(t)
+            }
+        }
+
+    private fun startRepeating(p: RequestPlan) {
+        val dev = device ?: return
+        val ses = session ?: return
+        val s = spec ?: return
+        try {
+            val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            b.addTarget(s.previewSurface)
+            RequestApplier.apply(b, p)
+            if (p.afTriggerId != 0L && p.afTriggerId != lastTriggerId) {
+                lastTriggerId = p.afTriggerId
+                // Cancel any previous scan, then trigger once; the repeating request keeps AUTO mode.
+                val t = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                t.addTarget(s.previewSurface)
+                RequestApplier.apply(t, p)
+                t.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                ses.setRepeatingRequest(b.build(), repeatingCallback, handler)
+                ses.capture(t.build(), repeatingCallback, handler)
+                return
+            }
+            ses.setRepeatingRequest(b.build(), repeatingCallback, handler)
+        } catch (t: Throwable) {
+            Log.w(TAG, "setRepeatingRequest failed: ${t.message}")
+        }
+    }
+
+    private val repeatingCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            val now = SystemClock.elapsedRealtime()
+            if (fpsWindowStart == 0L) fpsWindowStart = now
+            fpsFrames++
+            if (now - fpsWindowStart >= 1000) {
+                lastFps = fpsFrames * 1000f / (now - fpsWindowStart)
+                fpsFrames = 0; fpsWindowStart = now
+            }
+            if (++frameCounter % LIVE_EVERY_N_FRAMES != 0) return
+            _live.value = LiveMetadata(
+                iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
+                exposureTimeNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+                frameDurationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
+                focusDistance = result.get(CaptureResult.LENS_FOCUS_DISTANCE),
+                focalLengthMm = result.get(CaptureResult.LENS_FOCAL_LENGTH),
+                aperture = result.get(CaptureResult.LENS_APERTURE),
+                afState = RequestApplier.afStateName(result.get(CaptureResult.CONTROL_AF_STATE)),
+                aeState = RequestApplier.aeStateName(result.get(CaptureResult.CONTROL_AE_STATE)),
+                awbState = RequestApplier.awbStateName(result.get(CaptureResult.CONTROL_AWB_STATE)),
+                lensMoving = result.get(CaptureResult.LENS_STATE) == CameraMetadata.LENS_STATE_MOVING,
+                activePhysicalId = runCatching { result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) }.getOrNull(),
+                zoomRatio = result.get(CaptureResult.CONTROL_ZOOM_RATIO),
+                flashRequired = result.get(CaptureResult.CONTROL_AE_STATE) == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED,
+                cameraFps = lastFps,
+                aeCompensationIndex = result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION) ?: 0,
+            )
+        }
+    }
+
+    /**
+     * Captures a still with the same [stillPlan] the preview uses (so exposure and white balance
+     * match what the user saw), copies the YUV planes out of the camera buffer immediately and,
+     * when configured, writes the DNG. The camera is free again as soon as this returns.
+     */
+    suspend fun capture(stillPlan: RequestPlan, rotationDegrees: Int, lensLabel: String, equivalentFocal: Float?, wantRaw: Boolean): CapturedStill =
+        mutex.withLock {
+            val t0 = SystemClock.elapsedRealtime()
+            val dev = device ?: error("Camera not open")
+            val ses = session ?: error("Session not configured")
+            val yuvR = yuvReader ?: error("Still stream not available")
+            val rawR = if (wantRaw) rawReader else null
+            val s = spec!!
+            if (stillPlan.ae == AePlan.ON_AUTO_FLASH || stillPlan.ae == AePlan.ON_ALWAYS_FLASH) runPrecapture(dev, ses, s, stillPlan)
+
+            val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+            b.addTarget(yuvR.surface)
+            rawR?.let { b.addTarget(it.surface) }
+            RequestApplier.apply(b, stillPlan.copy(afTriggerId = 0))
+            b.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+            b.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+            if (rawR != null) b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
+
+            val resultDeferred = CompletableDeferred<TotalCaptureResult>()
+            ses.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    resultDeferred.complete(result)
+                }
+                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    resultDeferred.completeExceptionally(IllegalStateException("Capture failed (reason ${failure.reason})"))
+                }
+            }, handler)
+
+            val result = withTimeout(CAPTURE_TIMEOUT_MS) { resultDeferred.await() }
+            val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: error("No timestamp")
+            val yuvImage = withTimeout(CAPTURE_TIMEOUT_MS) { awaitImage(pendingImages, ts) }
+            val rawImage = if (rawR != null) withTimeout(CAPTURE_TIMEOUT_MS) { awaitImage(pendingRaw, ts) } else null
+
+            val frame: YuvFrame
+            var dng: ByteArray? = null
+            try {
+                frame = withContext(Dispatchers.Default) { copyYuv(yuvImage) }
+            } finally {
+                yuvImage.close()
+            }
+            if (rawImage != null) {
+                try {
+                    dng = withContext(Dispatchers.IO) { writeDng(rawImage, result, rotationDegrees) }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "DNG write failed", t)
+                } finally {
+                    rawImage.close()
+                }
+            }
+            plan?.let { handler.post { startRepeating(it) } }
+            val meta = CaptureMetadata(
+                timestampNs = ts,
+                wallTimeMs = System.currentTimeMillis(),
+                cameraId = s.lens.openCameraId,
+                physicalId = runCatching { result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) }.getOrNull(),
+                lensLabel = lensLabel,
+                iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
+                exposureTimeNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+                focalLengthMm = result.get(CaptureResult.LENS_FOCAL_LENGTH),
+                equivalentFocalMm = equivalentFocal,
+                aperture = result.get(CaptureResult.LENS_APERTURE),
+                focusDistance = result.get(CaptureResult.LENS_FOCUS_DISTANCE),
+                flashFired = result.get(CaptureResult.FLASH_STATE) == CameraMetadata.FLASH_STATE_FIRED,
+                rotationDegrees = rotationDegrees,
+                mirror = s.module.facing == com.filmcraft.camera.capabilities.Facing.FRONT,
+                appliedDrStops = stillPlan.appliedDrStops,
+            )
+            CapturedStill(frame, dng, meta, SystemClock.elapsedRealtime() - t0)
+        }
+
+    private suspend fun runPrecapture(dev: CameraDevice, ses: CameraCaptureSession, s: SessionSpec, p: RequestPlan) {
+        val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+        b.addTarget(s.previewSurface)
+        RequestApplier.apply(b, p.copy(afTriggerId = 0))
+        b.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START)
+        ses.capture(b.build(), null, handler)
+        // Wait (bounded) for AE to leave PRECAPTURE.
+        val deadline = SystemClock.elapsedRealtime() + PRECAPTURE_TIMEOUT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            kotlinx.coroutines.delay(33)
+            val st = _live.value.aeState
+            if (st == "CONVERGED" || st == "FLASH_REQUIRED" || st == "LOCKED") break
+        }
+    }
+
+    private fun stash(map: ConcurrentHashMap<Long, Image>, image: Image) {
+        val old = map.put(image.timestamp, image)
+        old?.close()
+        // Bound the buffer: release images nobody is waiting for.
+        if (map.size > 2) {
+            map.keys.sorted().dropLast(2).forEach { k -> if (waiters[k] == null) map.remove(k)?.close() }
+        }
+        waiters.remove(image.timestamp)?.complete(Unit)
+    }
+
+    private suspend fun awaitImage(map: ConcurrentHashMap<Long, Image>, ts: Long): Image {
+        map.remove(ts)?.let { return it }
+        val d = CompletableDeferred<Unit>()
+        waiters[ts] = d
+        map.remove(ts)?.let { waiters.remove(ts); return it }
+        d.await()
+        return map.remove(ts) ?: error("Image for $ts missing")
+    }
+
+    private fun ImageReader.acquireLatestImageSafe(): Image? =
+        try { acquireNextImage() } catch (t: IllegalStateException) { Log.w(TAG, "acquire failed: ${t.message}"); null }
+
+    private fun writeDng(image: Image, result: TotalCaptureResult, rotation: Int): ByteArray {
+        val ch = characteristics ?: error("No characteristics")
+        val out = ByteArrayOutputStream(image.width * image.height * 2 + 65536)
+        DngCreator(ch, result).use { dng ->
+            dng.setOrientation(
+                when (rotation) {
+                    90 -> ExifInterface.ORIENTATION_ROTATE_90
+                    180 -> ExifInterface.ORIENTATION_ROTATE_180
+                    270 -> ExifInterface.ORIENTATION_ROTATE_270
+                    else -> ExifInterface.ORIENTATION_NORMAL
+                },
+            )
+            dng.writeImage(out, image)
+        }
+        return out.toByteArray()
+    }
+
+    private fun closeLocked() {
+        runCatching { session?.close() }
+        runCatching { device?.close() }
+        session = null; device = null; spec = null
+        yuvReader?.close(); rawReader?.close()
+        yuvReader = null; rawReader = null
+        pendingImages.values.forEach { runCatching { it.close() } }; pendingImages.clear()
+        pendingRaw.values.forEach { runCatching { it.close() } }; pendingRaw.clear()
+        waiters.values.forEach { it.cancel() }; waiters.clear()
+        lastTriggerId = 0
+        fpsWindowStart = 0; fpsFrames = 0
+        if (_state.value !is SessionState.Error) _state.value = SessionState.Closed
+    }
+
+    private fun describe(t: Throwable): String = when (t) {
+        is CameraAccessException -> when (t.reason) {
+            CameraAccessException.CAMERA_IN_USE -> "Camera is in use by another app"
+            CameraAccessException.MAX_CAMERAS_IN_USE -> "Too many cameras open"
+            CameraAccessException.CAMERA_DISABLED -> "Camera disabled by policy"
+            CameraAccessException.CAMERA_DISCONNECTED -> "Camera disconnected"
+            else -> "Camera error (${t.reason})"
+        }
+        is SecurityException -> "Camera permission not granted"
+        else -> t.message ?: t.javaClass.simpleName
+    }
+
+    private fun deviceErrorName(e: Int) = when (e) {
+        CameraDevice.StateCallback.ERROR_CAMERA_IN_USE -> "Camera is in use by another app"
+        CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE -> "Too many cameras open"
+        CameraDevice.StateCallback.ERROR_CAMERA_DISABLED -> "Camera disabled by policy"
+        CameraDevice.StateCallback.ERROR_CAMERA_DEVICE -> "Camera device error"
+        CameraDevice.StateCallback.ERROR_CAMERA_SERVICE -> "Camera service error"
+        else -> "Camera error $e"
+    }
+
+    companion object {
+        private const val TAG = "Camera2Session"
+        private const val ERROR_CAMERA_DISABLED = CameraDevice.StateCallback.ERROR_CAMERA_DISABLED
+        private const val YUV_MAX_IMAGES = 3
+        private const val RAW_MAX_IMAGES = 2
+        private const val LIVE_EVERY_N_FRAMES = 2
+        private const val CAPTURE_TIMEOUT_MS = 5_000L
+        private const val PRECAPTURE_TIMEOUT_MS = 1_500L
+
+        /**
+         * Copies a YUV_420_888 [Image] into planar arrays, honouring row and pixel strides (Samsung
+         * delivers semi-planar chroma with pixelStride 2). Rows are bulk-copied, then de-interleaved.
+         */
+        fun copyYuv(image: Image): YuvFrame {
+            val w = image.width; val h = image.height
+            val planes = image.planes
+            val y = ByteArray(w * h)
+            val yp = planes[0]; val yBuf = yp.buffer
+            if (yp.pixelStride == 1) {
+                for (row in 0 until h) {
+                    yBuf.position(row * yp.rowStride)
+                    yBuf.get(y, row * w, w)
+                }
+            } else {
+                copyStrided(yBuf, yp.rowStride, yp.pixelStride, w, h, y)
+            }
+            val cw = (w + 1) / 2; val chh = (h + 1) / 2
+            val u = ByteArray(cw * chh); val v = ByteArray(cw * chh)
+            copyStrided(planes[1].buffer, planes[1].rowStride, planes[1].pixelStride, cw, chh, u)
+            copyStrided(planes[2].buffer, planes[2].rowStride, planes[2].pixelStride, cw, chh, v)
+            return YuvFrame(w, h, y, u, v)
+        }
+
+        private fun copyStrided(buf: java.nio.ByteBuffer, rowStride: Int, pixelStride: Int, w: Int, h: Int, out: ByteArray) {
+            val rowBytes = (w - 1) * pixelStride + 1
+            val row = ByteArray(rowBytes)
+            for (r in 0 until h) {
+                val start = r * rowStride
+                val avail = minOf(rowBytes, buf.limit() - start)
+                if (avail <= 0) break
+                buf.position(start)
+                buf.get(row, 0, avail)
+                var o = r * w
+                var i = 0
+                while (i < avail) { out[o++] = row[i]; i += pixelStride }
+            }
+        }
+    }
+}
