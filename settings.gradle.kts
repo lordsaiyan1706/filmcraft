@@ -15,11 +15,11 @@ dependencyResolutionManagement {
 
 rootProject.name = "FilmCraft"
 
-//include(":app")
-//include(":core:design")
-//include(":camera:capabilities")
-//include(":camera:core")
+include(":app")
+include(":core:design")
+include(":camera:capabilities")
+include(":camera:core")
 include(":image-engine:core")
-//include(":image-engine:gpu")
+include(":image-engine:gpu")
 include(":recipe:engine")
-//include(":storage")
+include(":storage")
