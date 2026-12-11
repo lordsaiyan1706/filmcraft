@@ -23,6 +23,8 @@ data class AppSettings(
     val recipeGuideSeen: Boolean = false,
     val activeRecipeId: String = "builtin.standard",
     val grid: GridMode = GridMode.THIRDS,
+    /** Photo aspect ratio, long side first: "4:3" (the sensor's), "3:2", "16:9" or "1:1". */
+    val aspectRatio: String = "4:3",
     val histogram: Boolean = true,
     val focusPeaking: Boolean = false,
     val zebra: Boolean = false,
@@ -59,6 +61,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
         val onboarding = booleanPreferencesKey("onboarding_done")
         val recipeGuide = booleanPreferencesKey("recipe_guide_seen")
         val grid = stringPreferencesKey("grid")
+        val aspect = stringPreferencesKey("aspect_ratio")
         val histogram = booleanPreferencesKey("histogram")
         val peaking = booleanPreferencesKey("peaking")
         val zebra = booleanPreferencesKey("zebra")
@@ -86,6 +89,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
             recipeGuideSeen = p[K.recipeGuide] ?: d.recipeGuideSeen,
             activeRecipeId = p[K.recipe] ?: d.activeRecipeId,
             grid = p[K.grid]?.let { runCatching { GridMode.valueOf(it) }.getOrNull() } ?: d.grid,
+            aspectRatio = p[K.aspect] ?: d.aspectRatio,
             histogram = p[K.histogram] ?: d.histogram,
             focusPeaking = p[K.peaking] ?: d.focusPeaking,
             zebra = p[K.zebra] ?: d.zebra,
@@ -114,6 +118,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
                 recipeGuideSeen = p[K.recipeGuide] ?: false,
                 activeRecipeId = p[K.recipe] ?: AppSettings().activeRecipeId,
                 grid = p[K.grid]?.let { runCatching { GridMode.valueOf(it) }.getOrNull() } ?: AppSettings().grid,
+                aspectRatio = p[K.aspect] ?: AppSettings().aspectRatio,
                 histogram = p[K.histogram] ?: true, focusPeaking = p[K.peaking] ?: false, zebra = p[K.zebra] ?: false,
                 rawEnabled = p[K.raw] ?: false, rawProcessing = p[K.rawProcessing] ?: false,
                 hdrMode = p[K.hdr] ?: AppSettings().hdrMode, forceLenses = p[K.forceLenses] ?: AppSettings().forceLenses, wideColor = p[K.wideColor] ?: false,
@@ -128,6 +133,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
             p[K.onboarding] = n.onboardingDone
             p[K.recipeGuide] = n.recipeGuideSeen
             p[K.grid] = n.grid.name
+            p[K.aspect] = n.aspectRatio
             p[K.histogram] = n.histogram
             p[K.peaking] = n.focusPeaking
             p[K.zebra] = n.zebra

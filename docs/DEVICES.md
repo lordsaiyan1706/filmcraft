@@ -37,6 +37,11 @@ Measured once at start from total RAM, Android's low-RAM flag and the media perf
 * HDR also needs half-float GPU render targets.
 * Settings → Diagnostics shows the tier this phone got.
 
+## Force secondary lenses
+On phones that reach extra lenses through the main camera's zoom (a logical multi-camera), the
+setting binds those lenses to their own sensor. Settings lists the lenses it applies to on this phone,
+or says it is not available: on phones whose lenses are separate cameras, or that have one lens.
+
 ## Not yet verified on other phones
 Only the Galaxy S25 Ultra has been tested. Other phones may differ in:
 * stream combinations a vendor accepts (the session falls back through simpler configurations and

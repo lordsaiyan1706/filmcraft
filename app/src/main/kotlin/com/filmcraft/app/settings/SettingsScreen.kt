@@ -69,11 +69,22 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
                 if (s.wideColor && !ui.wideColorActive) " (Requested, but the current camera configuration uses sRGB.)" else "",
             style = FcType.Caption,
         )
-        Toggle("Force tele lenses (3×, 5×)", s.forceLenses) { v -> vm.updateSettings { it.copy(forceLenses = v) } }
+        // Lenses reached through the main camera's zoom: the ones this setting can bind to their own sensor.
+        val secondary = ui.lenses.filter {
+            it.strategy == com.filmcraft.camera.capabilities.LensStrategy.LOGICAL_ZOOM && kotlin.math.abs(it.relativeZoom - 1f) > 0.05f
+        }
+        val names = secondary.joinToString(", ") { "${it.label}×" }
+        Toggle("Force secondary lenses", s.forceLenses && secondary.isNotEmpty(), enabled = secondary.isNotEmpty()) { v -> vm.updateSettings { it.copy(forceLenses = v) } }
         Text(
-            "On: 3× and 5× always use their own sensors, also with RAW. Off: the camera chooses the sensor " +
-                "(it may use a crop of the 1× sensor, e.g. in low light or with RAW; a CROP badge shows when it does), " +
-                "and switching between 1×, 3× and 5× is faster.",
+            if (ui.lenses.isEmpty()) {
+                "Open the camera once to check which lenses this phone can force."
+            } else if (secondary.isEmpty()) {
+                "Not available on this phone: its lenses are already separate cameras, or it has a single lens, so each lens always uses its own sensor."
+            } else {
+                "Available on this phone for $names. On: these lenses always use their own sensors, also with RAW. " +
+                    "Off: the camera chooses the sensor (it may crop the main sensor instead, e.g. in low light or with RAW; " +
+                    "a CROP badge shows when it does), and switching lenses is faster."
+            },
             style = FcType.Caption,
         )
         Toggle("Develop photos from RAW (beta)", s.rawProcessing, enabled = ui.rawAvailable && ui.rawDevelopmentAvailable) { v ->
@@ -87,6 +98,15 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
             style = FcType.Caption,
         )
         Toggle("Also keep an unprocessed JPEG of each shot", s.keepOriginal) { v -> vm.updateSettings { it.copy(keepOriginal = v) } }
+        Text("Aspect ratio", style = FcType.Body, modifier = Modifier.padding(top = 8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            com.filmcraft.app.camera.AspectCrop.RATIOS.forEach { r -> FcChip(r, s.aspectRatio == r, { vm.updateSettings { it.copy(aspectRatio = r) } }) }
+        }
+        Text(
+            "4:3 is the sensor's full frame; other ratios crop the photo's centre (shown in the viewfinder). " +
+                "RAW (DNG) files keep the full frame.",
+            style = FcType.Caption,
+        )
         Text("JPEG quality", style = FcType.Body, modifier = Modifier.padding(top = 8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
             listOf(85, 92, 95, 98).forEach { q -> FcChip("$q", s.jpegQuality == q, { vm.updateSettings { it.copy(jpegQuality = q) } }) }

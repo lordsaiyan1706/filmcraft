@@ -64,6 +64,9 @@ fun RecipeEditorPanel(
     onSave: () -> Unit,
     onCancel: () -> Unit,
     onCompare: (Boolean) -> Unit,
+    onTestShot: () -> Unit = {},
+    testShotBusy: Boolean = false,
+    hasTestShot: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val profile = FilmProfiles.byId(draft.film.profileId) ?: FilmProfiles.STANDARD
@@ -91,6 +94,13 @@ fun RecipeEditorPanel(
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("CANCEL", style = FcType.Label, modifier = Modifier.clickable(onClick = onCancel).padding(vertical = 6.dp))
+            Spacer(Modifier.width(10.dp))
+            // Takes a real photo and shows it with this recipe as you edit (nothing is saved).
+            Text(
+                when { testShotBusy -> "TEST SHOT …"; hasTestShot -> "◉ RETAKE"; else -> "◉ TEST SHOT" },
+                style = FcType.Label.copy(color = FcColors.Amber),
+                modifier = Modifier.clickable(enabled = !testShotBusy, onClick = onTestShot).padding(vertical = 6.dp),
+            )
             Spacer(Modifier.weight(1f))
             if (warnings.isNotEmpty()) Text(warnings.first(), style = FcType.Caption.copy(color = FcColors.Amber), maxLines = 1, modifier = Modifier.weight(3f))
             Text(

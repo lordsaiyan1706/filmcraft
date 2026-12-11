@@ -53,6 +53,11 @@ data class CameraUiState(
     val rawDevelopmentAvailable: Boolean = false,
     /** Multi-frame HDR can run on this phone (GPU and memory tier). */
     val hdrAvailable: Boolean = false,
+    /** Recipe editor test shot, rendered with the draft (null when none). */
+    val testShot: android.graphics.Bitmap? = null,
+    val testShotBusy: Boolean = false,
+    /** Draft settings that only apply when a photo is taken and changed since the test shot. */
+    val testShotStale: List<String> = emptyList(),
     /** This phone's measured tier, once known. */
     val device: com.filmcraft.app.device.DeviceProfile? = null,
     /** The camera currently delivers Display P3 frames. */

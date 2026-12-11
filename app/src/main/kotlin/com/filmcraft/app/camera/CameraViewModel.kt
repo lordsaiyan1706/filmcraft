@@ -643,6 +643,90 @@ class CameraViewModel @Inject constructor(
         if (next == d) return
         _ui.update { it.copy(editing = next, editingDirty = true) }
         refresh()
+        renderTest()
+    }
+
+    // ---------------------------------------------------------------- editor test shot
+
+    /** Unprocessed test photo (upright, cropped, ≤ TEST_PX) and the capture settings it was taken with. */
+    private class TestSource(val bitmap: android.graphics.Bitmap, val drStops: Int, val capture: List<Pair<String, String>>)
+    private var testSource: TestSource? = null
+    private var testRenderJob: Job? = null
+
+    /**
+     * Settings a photo is taken with (exposure, dynamic range, white balance, noise reduction):
+     * changing them needs a new test shot. Everything else is re-rendered on the shot.
+     */
+    private fun captureSettings(r: Recipe): List<Pair<String, String>> = listOf(
+        "Dynamic range" to r.dynamicRange.label,
+        "White balance" to "${r.whiteBalance.mode}/${r.whiteBalance.kelvin}/${r.whiteBalance.tint}",
+        "Exposure" to "${r.exposureBias}",
+        "Noise reduction" to "${r.texture.noiseReduction}",
+    )
+
+    /** Takes a photo with the draft and keeps it in the editor only (nothing is saved). */
+    fun takeTestShot() {
+        val st = _ui.value
+        val draft = st.editing ?: return
+        val pair = applied ?: return
+        val lens = st.activeLens ?: return
+        val module = st.module ?: return
+        if (st.testShotBusy || st.capturing) return
+        if (st.night) { notify("Test shots are not available in Night", 2500); return }
+        _ui.update { it.copy(testShotBusy = true) }
+        if (st.settings.shutterAnimation) _shutterEvents.tryEmit(Unit)
+        val rotation = stillRotation(module.sensorOrientation, deviceOrientation, module.facing)
+        viewModelScope.launch {
+            try {
+                val shot = session.capture(pair.plan, rotation, lens.label, lens.equivalentFocalMm, saveDng = false, rawData = false)
+                val f = shot.yuv
+                val out = still.render(
+                    StillInput(f.width, f.height, f.y, f.u, f.v), stillLut(pair), pair.look.spatial,
+                    shot.metadata.rotationDegrees, mirror = false, seed = 7, alsoOriginal = true,
+                )
+                out.processed.recycle()
+                val full = AspectCrop.apply(out.original ?: error("no source"), _ui.value.settings.aspectRatio)
+                val scale = TEST_PX.toFloat() / maxOf(full.width, full.height)
+                val small = if (scale < 1f) android.graphics.Bitmap.createScaledBitmap(full, (full.width * scale).roundToInt(), (full.height * scale).roundToInt(), true).also { full.recycle() } else full
+                testSource?.bitmap?.recycle()
+                testSource = TestSource(small, pair.plan.appliedDrStops, captureSettings(draft))
+                renderTest(immediate = true)
+            } catch (t: Throwable) {
+                Log.w(TAG, "test shot failed", t)
+                notify("Test shot failed: ${t.message}", 3000)
+                _ui.update { it.copy(testShotBusy = false) }
+            }
+        }
+    }
+
+    fun clearTestShot() {
+        testRenderJob?.cancel()
+        testSource?.bitmap?.recycle(); testSource = null
+        _ui.update { it.copy(testShot = null, testShotBusy = false, testShotStale = emptyList()) }
+    }
+
+    /** Re-renders the test shot with the current draft (debounced while sliders move). */
+    private fun renderTest(immediate: Boolean = false) {
+        val src = testSource ?: return
+        val draft = _ui.value.editing ?: return
+        val wb = _ui.value.wbPlan
+        val stale = captureSettings(draft).zip(src.capture).filter { (a, b) -> a.second != b.second }.map { it.first.first }
+        testRenderJob?.cancel()
+        testRenderJob = viewModelScope.launch {
+            if (!immediate) delay(TEST_DEBOUNCE_MS)
+            _ui.update { it.copy(testShotBusy = true, testShotStale = stale) }
+            val compiled = RecipeCompiler.compile(draft, RenderContext(appliedDrStops = src.drStops, engineWb = wb?.engineCorrection, inputSpace = inputSpace))
+            val key = lutCache.key(compiled.color, Lut3D.DEFAULT_SIZE)
+            val lut = withContext(Dispatchers.IO) { lutCache.get(key, Lut3D.DEFAULT_SIZE) }
+                ?: withContext(Dispatchers.Default) { LutBaker.bake(compiled.color, Lut3D.DEFAULT_SIZE, threads = BAKE_THREADS) }.also { l ->
+                    withContext(Dispatchers.IO) { lutCache.put(key, l) }
+                }
+            val img = runCatching { still.renderBitmap(src.bitmap, lut, compiled.spatial, seed = 7).processed }
+                .onFailure { Log.w(TAG, "test render failed: ${it.message}") }.getOrNull()
+            val old = _ui.value.testShot
+            _ui.update { it.copy(testShot = img ?: it.testShot, testShotBusy = false) }
+            if (img != null && old != null && old !== img) old.recycle()
+        }
     }
 
     fun saveDraft() {
@@ -651,6 +735,7 @@ class CameraViewModel @Inject constructor(
             val saved = withContext(Dispatchers.IO) { recipes.save(d) }
             settingsRepo.update { it.copy(activeRecipeId = saved.id) }
             _ui.update { it.copy(editing = null, editingDirty = false, recipe = saved) }
+            clearTestShot()
             setCompare(false)
             refresh()
             notify("Saved “${saved.name}”")
@@ -659,6 +744,7 @@ class CameraViewModel @Inject constructor(
 
     fun discardDraft() {
         _ui.update { it.copy(editing = null, editingDirty = false) }
+        clearTestShot()
         setCompare(false)
         refresh()
     }
@@ -956,9 +1042,15 @@ class CameraViewModel @Inject constructor(
                 shot.metadata.rotationDegrees, mirror = false, seed = seed, alsoOriginal = settings.keepOriginal || sources.enabled,
             )
         }
+        // Aspect ratio: a centred crop of every rendered version (the source too, so re-renders match).
+        val ratio = settings.aspectRatio
+        val processed = AspectCrop.apply(out.processed, ratio)
+        val original = out.original?.let { AspectCrop.apply(it, ratio) }
+        val ispProcessed = ispOut?.processed?.let { AspectCrop.apply(it, ratio) }
+        val ispOriginal = ispOut?.original?.let { AspectCrop.apply(it, ratio) }
         if (wideColorActive) {
             val p3 = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3)
-            listOfNotNull(out.processed, out.original, ispOut?.processed, ispOut?.original).forEach { it.setColorSpace(p3) }
+            listOfNotNull(processed, original, ispProcessed, ispOriginal).forEach { it.setColorSpace(p3) }
         }
         val m = shot.metadata
         val recipe = pair.recipe
@@ -973,12 +1065,12 @@ class CameraViewModel @Inject constructor(
         )
         val base = PhotoExporter.baseName(m.wallTimeMs)
         val saveStart = SystemClock.elapsedRealtime()
-        val saved = exporter.saveJpeg(out.processed, settings.jpegQuality, exportMeta, base)
+        val saved = exporter.saveJpeg(processed, settings.jpegQuality, exportMeta, base)
         // "_original" in the gallery is always the camera's image without a recipe (when asked for).
-        val cameraOriginal = when { rawBurst != null -> null; raw != null -> ispOut?.original; else -> out.original }
+        val cameraOriginal = when { rawBurst != null -> null; raw != null -> ispOriginal; else -> original }
         val originalUri = if (settings.keepOriginal) cameraOriginal?.let { exporter.saveJpeg(it, settings.jpegQuality, exportMeta.copy(pipeline = "ISP"), base, "_original").uri } else null
         // App-private source for re-rendering: the same development as the photo, without the recipe.
-        out.original?.let { src ->
+        original?.let { src ->
             runCatching {
                 withContext(Dispatchers.IO) {
                     sources.put(
@@ -991,13 +1083,13 @@ class CameraViewModel @Inject constructor(
                 }
             }.onFailure { Log.w(TAG, "source not kept: ${it.message}") }
         }
-        val ispUri = ispOut?.processed?.let { exporter.saveJpeg(it, settings.jpegQuality, exportMeta.copy(pipeline = "ISP"), base, "_isp").uri }
+        val ispUri = ispProcessed?.let { exporter.saveJpeg(it, settings.jpegQuality, exportMeta.copy(pipeline = "ISP"), base, "_isp").uri }
         val dngUri = shot.dng?.let { exporter.saveDng(it, base, m.wallTimeMs) }
         val saveMs = SystemClock.elapsedRealtime() - saveStart
-        val w = out.processed.width; val h = out.processed.height
+        val w = processed.width; val h = processed.height
         val thumbScale = THUMB_PX.toFloat() / maxOf(w, h)
-        val thumb = runCatching { android.graphics.Bitmap.createScaledBitmap(out.processed, (w * thumbScale).toInt().coerceAtLeast(1), (h * thumbScale).toInt().coerceAtLeast(1), true) }.getOrNull()
-        out.processed.recycle(); out.original?.recycle(); ispOut?.processed?.recycle(); ispOut?.original?.recycle()
+        val thumb = runCatching { android.graphics.Bitmap.createScaledBitmap(processed, (w * thumbScale).toInt().coerceAtLeast(1), (h * thumbScale).toInt().coerceAtLeast(1), true) }.getOrNull()
+        processed.recycle(); original?.recycle(); ispProcessed?.recycle(); ispOriginal?.recycle()
         perf.onCapture(
             CaptureTiming(
                 acquisitionMs = shot.acquisitionMs, processingMs = out.gpuMs + out.readbackMs, encodeAndSaveMs = saveMs,
@@ -1127,6 +1219,9 @@ class CameraViewModel @Inject constructor(
     companion object {
         private const val TAG = "CameraViewModel"
         private const val MAX_PENDING = 3
+        /** Test shots are rendered at this long side: sharp on screen, quick to re-render. */
+        private const val TEST_PX = 1600
+        private const val TEST_DEBOUNCE_MS = 180L
         private val BAKE_THREADS = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
         private const val PREVIEW_LUT_SIZE = 33
         private const val RAW_MATCH_STRIDE = 16

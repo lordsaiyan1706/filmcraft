@@ -82,3 +82,15 @@ They are reinterpretations for this engine, not equivalents of any camera's outp
 * Imports go through the same validation and id handling as recipe files.
 * Tests check that every built-in survives payload → QR image → scan → recipe, and that malformed codes
   are rejected.
+
+## Test shot in the recipe editor
+
+"◉ TEST SHOT" in the editor takes a real photo with the draft and shows it over the viewfinder. Nothing
+is saved. The unprocessed frame (camera processing, aspect-ratio crop, 1600 px long side) is kept in
+memory and re-rendered with the draft on every change, debounced by 180 ms. It uses the same 65³ LUT
+and finishing as a photo.
+
+Exposure, dynamic range, white-balance mode and noise reduction are applied by the camera when the
+photo is taken. When one of them changes, the shot says "Retake to see: …" instead of pretending.
+Test shots always use the camera's processing, even when "Develop photos from RAW" is on.
+"LIVE VIEW ✕" returns to the viewfinder; saving or cancelling the recipe discards the shot.

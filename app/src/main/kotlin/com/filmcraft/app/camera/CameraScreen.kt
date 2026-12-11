@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -144,6 +145,7 @@ fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary:
             RecipeEditorPanel(
                 draft = draft, dirty = ui.editingDirty, warnings = ui.warnings,
                 onChange = vm::updateDraft, onSave = vm::saveDraft, onCancel = vm::discardDraft, onCompare = vm::setCompare,
+                onTestShot = vm::takeTestShot, testShotBusy = ui.testShotBusy, hasTestShot = ui.testShot != null,
             )
         } else {
             ControlDeck(vm, ui, vf, onGallery = { onOpenGallery(ui.lastPhotoUri) }, onRecipe = { showRecipes = true },
@@ -239,7 +241,18 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderInf
                 },
                 modifier = Modifier.fillMaxSize(),
             )
-            GridOverlay(ui.settings.grid, Modifier.fillMaxSize())
+            // Aspect ratio: the grid frames the photo, and outside it is masked.
+            val (hFrac, wFrac) = AspectCrop.viewfinderFraction(ui.settings.aspectRatio, aspect)
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                GridOverlay(ui.settings.grid, Modifier.fillMaxWidth(wFrac).fillMaxHeight(hFrac))
+            }
+            if (hFrac < 0.999f || wFrac < 0.999f) androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val mask = Color.Black.copy(alpha = 0.72f)
+                val bh = size.height * (1 - hFrac) / 2; val bw = size.width * (1 - wFrac) / 2
+                if (bh > 0) { drawRect(mask, size = androidx.compose.ui.geometry.Size(size.width, bh)); drawRect(mask, topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - bh), size = androidx.compose.ui.geometry.Size(size.width, bh)) }
+                if (bw > 0) { drawRect(mask, size = androidx.compose.ui.geometry.Size(bw, size.height)); drawRect(mask, topLeft = androidx.compose.ui.geometry.Offset(size.width - bw, 0f), size = androidx.compose.ui.geometry.Size(bw, size.height)) }
+            }
+            if (ui.editing != null) TestShotOverlay(vm, ui)
             // Shutter blackout: instant black, then open again over ~160 ms, like a shutter cycling.
             val blackout = remember { androidx.compose.animation.core.Animatable(0f) }
             LaunchedEffect(Unit) {
@@ -396,6 +409,10 @@ private fun QuickPanel(vm: CameraViewModel, ui: CameraUiState) {
                 val g = ui.settings.grid
                 FcTile("Grid", g.name.lowercase().replaceFirstChar { it.uppercase() }, g != com.filmcraft.storage.GridMode.OFF,
                     { vm.updateSettings { s -> s.copy(grid = com.filmcraft.storage.GridMode.entries[(s.grid.ordinal + 1) % com.filmcraft.storage.GridMode.entries.size]) } }, mod)
+            },
+            { mod ->
+                val r = ui.settings.aspectRatio
+                FcTile("Ratio", r, r != "4:3", { vm.updateSettings { s -> s.copy(aspectRatio = AspectCrop.next(s.aspectRatio)) } }, mod)
             },
         )
         tiles.chunked(3).forEachIndexed { r, row ->
@@ -565,6 +582,44 @@ private fun GuidePrompt(onOpen: () -> Unit, onDismiss: () -> Unit) {
             "✕", style = FcType.Mono.copy(color = FcColors.Muted),
             modifier = Modifier.clickable(onClick = onDismiss).padding(12.dp)
                 .semantics { contentDescription = "Dismiss recipe guide suggestion" },
+        )
+    }
+}
+
+/**
+ * Recipe editor test shot: the photo taken from the editor, re-rendered with the draft as it
+ * changes. Shows which capture-time settings need a new shot to take effect.
+ */
+@Composable
+private fun TestShotOverlay(vm: CameraViewModel, ui: CameraUiState) {
+    val img = ui.testShot
+    if (img == null && !ui.testShotBusy) return
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        if (img != null) androidx.compose.foundation.Image(
+            remember(img) { img.asImageBitmap() }, "Test shot with the recipe being edited",
+            Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+        )
+        Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(6.dp).background(if (ui.testShotBusy) FcColors.Amber else FcColors.Paper, CircleShape))
+                Spacer(Modifier.width(8.dp))
+                Text(if (ui.testShotBusy) "RENDERING" else "TEST SHOT", style = FcType.Mono)
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                "LIVE VIEW ✕", style = FcType.Mono,
+                modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50)).clickable(onClick = vm::clearTestShot)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            )
+        }
+        if (ui.testShotStale.isNotEmpty()) Text(
+            "Retake to see: " + ui.testShotStale.joinToString(", ").lowercase().replaceFirstChar { it.uppercase() },
+            style = FcType.Caption.copy(color = FcColors.Paper),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp)
+                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
 }
