@@ -81,13 +81,14 @@ The GPU checks also run as instrumented tests (no camera needed):
 3. Run the self-test: **RAW development (GPU vs reference)** must PASS; **RAW development (last
    photo)** shows the exposure correction used.
 
-## HDR checks (0.7.0, beta)
-1. Tap the **HDR** chip until it says **HDR ON** (or AUTO). Shoot a high-contrast scene (window
-   from inside, sky with shade) holding still; the app says "hold still (N frames)".
-2. Compare with the same scene with HDR OFF: highlights should keep detail, shadows should be
-   lighter and cleaner, no double edges (ghosts) on moving people.
-3. Self-test: **HDR merge (GPU vs reference)** must PASS; **HDR (last photo)** shows the frames,
-   darkening, ISO and shutter used.
+## HDR checks (0.8.0, beta, zero shutter lag)
+1. Tap the **HDR** chip to **AUTO** or **ON**. The viewfinder should look about the same (the
+   stream is darker but lifted back). Shoot a high-contrast scene: the shutter is instant.
+2. Take several shots quickly in a row; none should fail ("Timed out" was fixed).
+3. Compare with HDR OFF: highlights keep detail, shadows lighter and cleaner, no ghosts on moving
+   people.
+4. Self-test: **HDR merge (GPU vs reference)** must PASS; **HDR (last photo)** lists what was
+   merged (diagnostics only — the camera itself does not show frame counts).
 
 ## Gallery checks (0.6.0)
 1. Take a few photos, then tap **VIEW** (bottom left): the photo opens in FilmCraft.

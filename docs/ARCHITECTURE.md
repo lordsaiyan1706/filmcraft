@@ -199,19 +199,26 @@ guessed: if a frame lacks black/white levels, gains or a colour matrix, the phot
 camera-processed path and the app says why. The viewfinder remains ISP-based, which is why the
 feature is labelled beta.
 
-### Multi-frame HDR (phase 6, beta)
-`HdrPlanner` decides per shot (mode OFF/AUTO/ON): extra underexposure to protect highlights
-(AUTO: 1 EV when >0.3% of the rendered preview clips, 2 EV when >2%; the recipe's DR counts),
-3–6 frames (more for larger lifts and higher ISO), per-frame exposure capped at 1/15 s.
-`Camera2Session.captureBurst` shoots identical full-resolution YUV frames at that manual exposure
-with white balance locked and focus held. Then, per frame, `TileAligner` (3-level pyramid,
-L1 matching, SSD sub-pixel fit; also estimates noise) computes a displacement field on the CPU
-while the GPU (`StillRenderer.mergeAdd`) adds the frame with a robustness weight (3x3 luma
-agreement vs. the measured noise — moving objects keep the reference frame's content). After
-the merge, `LocalTone` compresses large-scale brightness (low-res grid, bilateral smoothing,
-joint-bilateral upsampling) and the recipe LUT, baked with `extraLiftEv`, lifts the burst back
-exactly like DR200/DR400. The reference implementations (`BurstMerge`, `LocalTone`) are checked
-against the GPU in the self-test.
+### Multi-frame HDR (phase 6, beta) — zero shutter lag
+Follows the published HDR+ design (Hasinoff et al., SIGGRAPH Asia 2016, and Google's descriptions
+of zero-shutter-lag HDR+); no Google code or binaries are used. While HDR is on:
+
+* The stream is darkened by `HdrPlanner.extraStops` (AUTO 1 EV, ON 2 EV; recipe DR counts, total
+  max 2 EV) through the same path as DR200/DR400, and the viewfinder's look lifts it back — so
+  highlights are protected in every frame and the preview still looks normal.
+* `Camera2Session` streams full-resolution YUV frames into a ring (`ZslRing`, newest 6) via a
+  repeating burst (every other frame), with the HAL's ZERO_SHUTTER_LAG noise/edge modes.
+* The shutter takes the newest mergeable frames already in the ring (same exposure compensation
+  and zoom, sensor exposure within 20%), copies them out of the camera buffers (~100 ms) and
+  returns — no burst after the press, nothing to hold still for. If the ring cannot supply two
+  frames (just switched on), a normal single shot is taken.
+* In the background, `TileAligner` aligns each frame to the newest one, the GPU merges them with
+  ghost rejection, `LocalTone` compresses large-scale brightness, and the photo gets exactly the
+  viewfinder's look (same LUT and DR lift).
+
+Image buffers: the YUV reader holds ring frames plus 4 buffers for the camera; it is drained on
+every callback and after every release, so a full reader never loses a frame (this was the cause
+of the "Timed out waiting for 5000 ms" captures in 0.7.0's post-press burst).
 
 ### Gallery and re-rendering (phase 7)
 Every capture also keeps an app-private **source**: the same development (ISP or RAW) rendered

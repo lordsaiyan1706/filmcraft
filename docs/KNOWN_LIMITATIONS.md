@@ -37,12 +37,12 @@ camera run at 30 fps with ~1.3–2.8 ms GPU per frame. Still unverified:
 * sRGB output only. Display P3 is planned.
 * No clarity/local contrast stage yet (the recipe schema reserves it; it has no effect and is
   not shown in the UI).
-* **Multi-frame HDR (beta, off by default)** merges the camera's processed YUV frames, not RAW
-  frames, so it cannot undo the ISP's own tone mapping; 8-bit frames limit how far shadows can be
-  lifted. The viewfinder does not show the HDR result. Shooting takes 3–6 frames (keep still);
-  processing takes a few seconds in the background. It is skipped with flash. Alignment handles
-  hand shake and small rotations tile by tile; fast motion keeps the reference frame's content
-  (sharp but noisier there).
+* **Multi-frame HDR (beta, off by default)** merges the camera's processed YUV frames (not RAW),
+  so it cannot undo the ISP's own tone mapping, and 8-bit frames limit how far shadows can be
+  lifted. While HDR is on, full-resolution frames stream continuously (zero shutter lag), which
+  uses more power and heat than normal preview. The darkening is fixed per mode (AUTO 1 EV,
+  ON 2 EV), not adapted per scene. The viewfinder shows the look but not the local tone mapping.
+  It is skipped with flash. Fast motion keeps the newest frame's content there (sharp but noisier).
 * Still processing holds the full frame in RGBA16F on the GPU (≈ 8 bytes/pixel; ~100 MB at
   12 MP). The S25 Ultra does not expose its 200 MP mode to third-party apps; 12 MP is the max.
 * LUT interpolation error vs. the direct engine is bounded by tests (max < 0.02 of full scale

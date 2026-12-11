@@ -61,7 +61,14 @@ data class RecipeCaptureInputs(
     val wb: WbPlan = WbPlan(HalAwb.AUTO),
     /** Recipe texture.noiseReduction: 0 = standard, <= -1 = low, <= -3 = off. */
     val noiseReduction: Double = 0.0,
+    /**
+     * Additional underexposure for multi-frame HDR (zero-shutter-lag stream), applied and lifted
+     * exactly like DR stops. Total DR + HDR is limited to [MAX_TOTAL_UNDEREXPOSURE].
+     */
+    val hdrExtraStops: Int = 0,
 )
+
+const val MAX_TOTAL_UNDEREXPOSURE = 2
 
 object RequestPlanner {
     private const val SPOT_SIZE = 0.06f
@@ -83,7 +90,7 @@ object RequestPlanner {
             warnings += "Manual exposure is not supported by this camera; using auto exposure"
             exposureMode = ExposureMode.AUTO
         }
-        val requestedDr = recipe.dynamicRange.stops
+        val requestedDr = min(recipe.dynamicRange.stops + recipe.hdrExtraStops, max(recipe.dynamicRange.stops, MAX_TOTAL_UNDEREXPOSURE))
         var appliedDr = 0
         var aeIndex = 0
         var sensitivity: Int? = null

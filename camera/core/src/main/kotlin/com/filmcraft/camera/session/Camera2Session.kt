@@ -36,6 +36,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.async
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
@@ -76,6 +77,10 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
     private val pendingImages = FrameStash<Image>(keep = 2) { runCatching { it.close() } }
     private val pendingRaw = FrameStash<Image>(keep = 1) { runCatching { it.close() } }
 
+    /** Zero-shutter-lag ring (multi-frame HDR): full-res frames streamed while framing. */
+    private val ring = ZslRing<Image>(ZSL_CAPACITY) { runCatching { it.close() } }
+    @Volatile private var zslEnabled = false
+
     // Frame-rate measurement.
     private var fpsWindowStart = 0L
     private var fpsFrames = 0
@@ -104,6 +109,67 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
     }
 
     suspend fun close() = mutex.withLock { closeLocked() }
+
+    /**
+     * Turns the zero-shutter-lag stream on or off. While on, full-resolution frames are streamed
+     * into [ring] (every other frame) so multi-frame shots need no burst after the press.
+     */
+    fun setZsl(enabled: Boolean) {
+        if (enabled == zslEnabled) return
+        zslEnabled = enabled
+        handler.post {
+            if (!enabled) ring.clear()
+            plan?.let { startRepeating(it) }
+            redrain()
+        }
+    }
+
+    /** Frames currently in the ring (diagnostics). */
+    val zslFrames: Int get() = ring.size
+
+    /**
+     * Takes up to [frames] of the newest mergeable frames from the ring and copies them out of the
+     * camera buffers. Returns null when fewer than two are available (e.g. ZSL just started);
+     * the caller then takes a normal single shot.
+     */
+    suspend fun captureZsl(
+        stillPlan: RequestPlan, frames: Int, rotationDegrees: Int, lensLabel: String, equivalentFocal: Float?,
+    ): BurstCapture? = mutex.withLock {
+        val t0 = SystemClock.elapsedRealtime()
+        val s = spec ?: return@withLock null
+        val picked = ring.takeNewest(frames)
+        if (picked.size < 2) {
+            picked.forEach { runCatching { it.first.close() } }
+            return@withLock null
+        }
+        val copies = try {
+            kotlinx.coroutines.coroutineScope {
+                picked.map { (img, _) -> async(Dispatchers.Default) { copyYuv(img) } }.map { it.await() }
+            }
+        } finally {
+            picked.forEach { runCatching { it.first.close() } }
+            redrain()
+        }
+        val (_, m) = picked.first()
+        val meta = CaptureMetadata(
+            timestampNs = picked.first().first.let { runCatching { it.timestamp }.getOrDefault(0L) },
+            wallTimeMs = System.currentTimeMillis(),
+            cameraId = s.lens.openCameraId,
+            physicalId = m.physicalId,
+            lensLabel = lensLabel,
+            iso = m.iso,
+            exposureTimeNs = m.exposureNs,
+            focalLengthMm = m.focalLengthMm,
+            equivalentFocalMm = equivalentFocal,
+            aperture = m.aperture,
+            focusDistance = m.focusDistance,
+            flashFired = false,
+            rotationDegrees = rotationDegrees,
+            mirror = s.module.facing == com.filmcraft.camera.capabilities.Facing.FRONT,
+            appliedDrStops = stillPlan.appliedDrStops,
+        )
+        BurstCapture(copies, meta, SystemClock.elapsedRealtime() - t0)
+    }
 
     /** Updates the repeating request. Cheap: no session reconfiguration. */
     fun update(newPlan: RequestPlan) {
@@ -172,8 +238,8 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                 false
             }
             if (ok) {
-                yuvR?.setOnImageAvailableListener({ r -> r.acquireLatestImageSafe()?.let { pendingImages.put(it.timestamp, it) } }, handler)
-                rawR?.setOnImageAvailableListener({ r -> r.acquireLatestImageSafe()?.let { pendingRaw.put(it.timestamp, it) } }, handler)
+                yuvR?.setOnImageAvailableListener({ r -> drain(r) { img -> if (zslEnabled) ring.putFrame(img.timestamp, img) else pendingImages.put(img.timestamp, img) } }, handler)
+                rawR?.setOnImageAvailableListener({ r -> drain(r) { img -> pendingRaw.put(img.timestamp, img) } }, handler)
                 yuvReader = yuvR; rawReader = rawR
                 if (label != "requested") notes += "Stream configuration fell back to: $label"
                 return ConfiguredStreams(s.previewSize, yuv, raw, notes)
@@ -211,6 +277,29 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
             b.addTarget(s.previewSurface)
             RequestApplier.apply(b, p)
+            val yuvR = yuvReader
+            if (zslEnabled && yuvR != null) {
+                // Preview every frame, full-resolution frames into the ring every other frame.
+                val z = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                z.addTarget(s.previewSurface)
+                z.addTarget(yuvR.surface)
+                RequestApplier.apply(z, p)
+                if ("ZERO_SHUTTER_LAG" in s.module.noiseReductionModes) z.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_ZERO_SHUTTER_LAG)
+                if ("ZERO_SHUTTER_LAG" in s.module.edgeModes) z.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_ZERO_SHUTTER_LAG)
+                z.setTag(ZSL_TAG)
+                if (p.afTriggerId != 0L && p.afTriggerId != lastTriggerId) {
+                    lastTriggerId = p.afTriggerId
+                    val t = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                    t.addTarget(s.previewSurface)
+                    RequestApplier.apply(t, p)
+                    t.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                    ses.setRepeatingBurst(listOf(b.build(), z.build()), repeatingCallback, handler)
+                    ses.capture(t.build(), repeatingCallback, handler)
+                    return
+                }
+                ses.setRepeatingBurst(listOf(b.build(), z.build()), repeatingCallback, handler)
+                return
+            }
             if (p.afTriggerId != 0L && p.afTriggerId != lastTriggerId) {
                 lastTriggerId = p.afTriggerId
                 // Cancel any previous scan, then trigger once; the repeating request keeps AUTO mode.
@@ -230,6 +319,21 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
 
     private val repeatingCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            if (request.tag == ZSL_TAG) {
+                val ts = result.get(CaptureResult.SENSOR_TIMESTAMP)
+                val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
+                val t = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                if (ts != null && iso != null && t != null) {
+                    ring.putMeta(
+                        ts,
+                        FrameMeta(
+                            iso, t, result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION) ?: 0, result.get(CaptureResult.CONTROL_ZOOM_RATIO),
+                            result.get(CaptureResult.LENS_FOCUS_DISTANCE), result.get(CaptureResult.LENS_APERTURE), result.get(CaptureResult.LENS_FOCAL_LENGTH),
+                            runCatching { result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) }.getOrNull(),
+                        ),
+                    )
+                }
+            }
             val now = SystemClock.elapsedRealtime()
             if (fpsWindowStart == 0L) fpsWindowStart = now
             fpsFrames++
@@ -273,6 +377,13 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             val ses = session ?: error("Session not configured")
             val yuvR = yuvReader ?: error("Still stream not available")
             val rawR = if (saveDng || rawData) rawReader else null
+            val resumeZsl = zslEnabled
+            if (resumeZsl) {
+                // The still must not land in the ZSL ring.
+                zslEnabled = false
+                handler.post { ring.clear(); plan?.let { startRepeating(it) } }
+            }
+            try {
             val s = spec!!
             if (stillPlan.ae == AePlan.ON_AUTO_FLASH || stillPlan.ae == AePlan.ON_ALWAYS_FLASH) runPrecapture(dev, ses, s, stillPlan)
 
@@ -318,6 +429,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                 frame = withContext(Dispatchers.Default) { copyYuv(yuvImage) }
             } finally {
                 yuvImage.close()
+                redrain()
             }
             var raw: RawFrame? = null
             var rawNote: String? = null
@@ -356,99 +468,10 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                 appliedDrStops = stillPlan.appliedDrStops,
             )
             CapturedStill(frame, dng, meta, SystemClock.elapsedRealtime() - t0, raw, rawNote)
-        }
-
-    /**
-     * Captures [frames] identical full-resolution YUV frames at a fixed manual exposure for burst
-     * merging. White balance is locked for the burst and focus is held at its current distance
-     * where the lens allows, so the frames differ only by noise and hand motion.
-     */
-    suspend fun captureBurst(
-        stillPlan: RequestPlan, frames: Int, iso: Int, exposureNs: Long,
-        rotationDegrees: Int, lensLabel: String, equivalentFocal: Float?,
-    ): BurstCapture = mutex.withLock {
-        val t0 = SystemClock.elapsedRealtime()
-        val dev = device ?: error("Camera not open")
-        val ses = session ?: error("Session not configured")
-        val yuvR = yuvReader ?: error("Still stream not available")
-        val s = spec!!
-        val focus = _live.value.focusDistance
-        val requests = List(frames) {
-            val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-            b.addTarget(yuvR.surface)
-            RequestApplier.apply(b, stillPlan.copy(afTriggerId = 0))
-            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-            b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
-            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposureNs)
-            b.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposureNs, 33_333_333L))
-            b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
-            b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
-            if (focus != null && s.module.supportsManualFocus && "OFF" in s.module.afModes) {
-                b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-                b.set(CaptureRequest.LENS_FOCUS_DISTANCE, focus)
+            } finally {
+                if (resumeZsl) { zslEnabled = true; handler.post { plan?.let { startRepeating(it) } } }
             }
-            b.set(
-                CaptureRequest.NOISE_REDUCTION_MODE,
-                when (stillPlan.stillNoiseReduction) {
-                    StillNr.HIGH_QUALITY -> CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
-                    StillNr.MINIMAL -> CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL
-                    StillNr.OFF -> CameraMetadata.NOISE_REDUCTION_MODE_OFF
-                },
-            )
-            b.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
-            b.build()
         }
-        val results = kotlinx.coroutines.channels.Channel<TotalCaptureResult>(frames)
-        val failure = CompletableDeferred<Throwable>()
-        pendingImages.keep = maxOf(frames, 2)
-        try {
-            ses.captureBurst(requests, object : CameraCaptureSession.CaptureCallback() {
-                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                    results.trySend(result)
-                }
-                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, f: CaptureFailure) {
-                    failure.complete(IllegalStateException("Burst frame failed (reason ${f.reason})"))
-                }
-            }, handler)
-            val out = ArrayList<YuvFrame>(frames)
-            var first: TotalCaptureResult? = null
-            repeat(frames) {
-                val result = withTimeout(CAPTURE_TIMEOUT_MS + exposureNs / 1_000_000) {
-                    kotlinx.coroutines.selects.select<TotalCaptureResult> {
-                        results.onReceive { it }
-                        failure.onAwait { throw it }
-                    }
-                }
-                val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: error("No timestamp")
-                val img = pendingImages.take(ts, CAPTURE_TIMEOUT_MS)
-                try { out += withContext(Dispatchers.Default) { copyYuv(img) } } finally { img.close() }
-                if (first == null) first = result
-            }
-            plan?.let { handler.post { startRepeating(it) } }
-            val r = first!!
-            val meta = CaptureMetadata(
-                timestampNs = r.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0,
-                wallTimeMs = System.currentTimeMillis(),
-                cameraId = s.lens.openCameraId,
-                physicalId = runCatching { r.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) }.getOrNull(),
-                lensLabel = lensLabel,
-                iso = r.get(CaptureResult.SENSOR_SENSITIVITY),
-                exposureTimeNs = r.get(CaptureResult.SENSOR_EXPOSURE_TIME),
-                focalLengthMm = r.get(CaptureResult.LENS_FOCAL_LENGTH),
-                equivalentFocalMm = equivalentFocal,
-                aperture = r.get(CaptureResult.LENS_APERTURE),
-                focusDistance = r.get(CaptureResult.LENS_FOCUS_DISTANCE),
-                flashFired = false,
-                rotationDegrees = rotationDegrees,
-                mirror = s.module.facing == com.filmcraft.camera.capabilities.Facing.FRONT,
-                appliedDrStops = stillPlan.appliedDrStops,
-            )
-            BurstCapture(out, meta, SystemClock.elapsedRealtime() - t0)
-        } finally {
-            pendingImages.keep = 2
-            results.close()
-        }
-    }
 
     private suspend fun runPrecapture(dev: CameraDevice, ses: CameraCaptureSession, s: SessionSpec, p: RequestPlan) {
         val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
@@ -465,8 +488,23 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         }
     }
 
-    private fun ImageReader.acquireLatestImageSafe(): Image? =
-        try { acquireNextImage() } catch (t: IllegalStateException) { Log.w(TAG, "acquire failed: ${t.message}"); null }
+    /**
+     * Acquires every image the reader holds. The listener fires once per new image; if an image
+     * could not be acquired then (all buffers in use) it must be picked up later, so the reader
+     * is drained on every call and again whenever the app releases images ([redrain]).
+     */
+    private fun drain(r: ImageReader, sink: (Image) -> Unit) {
+        while (true) {
+            val img = try { r.acquireNextImage() } catch (t: IllegalStateException) { return } ?: return
+            sink(img)
+        }
+    }
+
+    /** Re-checks the readers after images were released (runs on the camera thread). */
+    private fun redrain() = handler.post {
+        yuvReader?.let { r -> drain(r) { img -> if (zslEnabled) ring.putFrame(img.timestamp, img) else pendingImages.put(img.timestamp, img) } }
+        rawReader?.let { r -> drain(r) { img -> pendingRaw.put(img.timestamp, img) } }
+    }
 
     private fun writeDng(image: Image, result: TotalCaptureResult, rotation: Int): ByteArray {
         val ch = characteristics ?: error("No characteristics")
@@ -493,6 +531,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         yuvReader = null; rawReader = null
         pendingImages.clear()
         pendingRaw.clear()
+        ring.clear()
         lastTriggerId = 0
         fpsWindowStart = 0; fpsFrames = 0
         if (_state.value !is SessionState.Error) _state.value = SessionState.Closed
@@ -522,7 +561,10 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
     companion object {
         private const val TAG = "Camera2Session"
         private const val ERROR_CAMERA_DISABLED = CameraDevice.StateCallback.ERROR_CAMERA_DISABLED
-        private const val YUV_MAX_IMAGES = 4
+        /** Ring frames plus buffers the camera needs in flight. */
+        private const val ZSL_CAPACITY = 6
+        private const val YUV_MAX_IMAGES = ZSL_CAPACITY + 4
+        private const val ZSL_TAG = "filmcraft.zsl"
         private const val RAW_MAX_IMAGES = 2
         private const val LIVE_EVERY_N_FRAMES = 2
         private const val CAPTURE_TIMEOUT_MS = 5_000L

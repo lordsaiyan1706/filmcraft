@@ -2,7 +2,6 @@ package com.filmcraft.engine
 
 import com.filmcraft.engine.hdr.AlignmentField
 import com.filmcraft.engine.hdr.BurstMerge
-import com.filmcraft.engine.hdr.ExposureState
 import com.filmcraft.engine.hdr.HdrMode
 import com.filmcraft.engine.hdr.HdrPlanner
 import com.filmcraft.engine.hdr.LocalTone
@@ -18,26 +17,14 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 class HdrTest {
-    private val s25 = ExposureState(iso = 100, exposureNs = 10_000_000, isoRange = 12..3200, exposureRangeNs = 83_490L..176_037_266L, highlightClip = 0.0, recipeDrStops = 0)
-
     @Test fun plannerRules() {
-        assertNull(HdrPlanner.plan(HdrMode.OFF, s25.copy(highlightClip = 0.5)))
-        assertNull(HdrPlanner.plan(HdrMode.AUTO, s25)) // nothing to gain
-        val bright = HdrPlanner.plan(HdrMode.AUTO, s25.copy(highlightClip = 0.05))!!
-        assertEquals(2.0, bright.extraStops, 1e-9)
-        assertEquals(2_500_000L, bright.exposureNs)
-        assertEquals(100, bright.iso)
-        // Recipe DR200 already darkens 1 EV: only 1 more.
-        assertEquals(1.0, HdrPlanner.plan(HdrMode.AUTO, s25.copy(highlightClip = 0.05, recipeDrStops = 1))!!.extraStops, 1e-9)
-        // Low light: long AE exposure is capped at 1/15 s per frame, ISO rises, more frames.
-        val dark = HdrPlanner.plan(HdrMode.AUTO, s25.copy(iso = 800, exposureNs = 100_000_000))!!
-        assertEquals(HdrPlanner.MAX_FRAME_EXPOSURE_NS, dark.exposureNs)
-        assertEquals(1200, dark.iso)
-        assertTrue(dark.frames in 3..HdrPlanner.MAX_FRAMES)
-        // ISO ceiling: the shortfall shows up as additional darkening, reported honestly.
-        val ceiling = HdrPlanner.plan(HdrMode.AUTO, s25.copy(iso = 3200, exposureNs = 133_333_333))!!
-        assertEquals(3200, ceiling.iso)
-        assertEquals(1.0, ceiling.extraStops, 1e-6)
+        assertEquals(0, HdrPlanner.extraStops(HdrMode.OFF))
+        assertEquals(1, HdrPlanner.extraStops(HdrMode.AUTO))
+        assertEquals(2, HdrPlanner.extraStops(HdrMode.ON))
+        assertEquals(1, HdrPlanner.frames(HdrMode.OFF, 100, 0))
+        assertEquals(4, HdrPlanner.frames(HdrMode.AUTO, 100, 1))
+        assertEquals(HdrPlanner.MAX_FRAMES, HdrPlanner.frames(HdrMode.ON, 3200, 2))
+        assertTrue(HdrPlanner.localTone(HdrMode.ON, 2) > HdrPlanner.localTone(HdrMode.AUTO, 1))
     }
 
     /** Non-periodic multi-scale value noise (like real scene texture), sampled at (x + ox, y + oy). */
