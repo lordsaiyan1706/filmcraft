@@ -42,7 +42,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -72,7 +74,7 @@ private data class PageCopy(val label: String, val headline: String, val body: S
 private val PAGES = listOf(
     PageCopy("01", "Photography,\nyour way.", ""),
     PageCopy("02", "Every frame has\na character.", ""),
-    PageCopy("03", "Make it yours.", ""),
+    PageCopy("03", "Make it yours.\nShare it.", ""),
     PageCopy("04", "More than\na filter.", ""),
     PageCopy("05", "Your perspective.\nYour camera.", ""),
 )
@@ -384,6 +386,22 @@ private fun RecipeVisual(active: Boolean, tone: OnbTone) {
                         }
                     }
                 }
+            }
+        }
+        // This recipe's real QR code: scanning it in Noira adds the recipe.
+        Spacer(Modifier.height(16.dp))
+        val qr = remember { com.filmcraft.app.recipes.QrCodes.render(com.filmcraft.recipe.RecipeQr.encode(recipe), 360) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.Image(
+                remember(qr) { qr.asImageBitmap() }, "QR code of the ${recipe.name} recipe",
+                Modifier.size(64.dp).clip(RoundedCornerShape(6.dp)),
+                filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
+            )
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text("SHARE BY QR CODE", style = OnbType.Label.copy(color = tone.fg))
+                Spacer(Modifier.height(4.dp))
+                Text("SCAN ONE TO IMPORT", style = OnbType.Label.copy(color = tone.grey))
             }
         }
     }

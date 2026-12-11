@@ -64,3 +64,21 @@ and values are Noira's own:
 * Clarity and the cameras' area-based dynamic-range modes have no equivalent and are left out.
 
 They are reinterpretations for this engine, not equivalents of any camera's output.
+
+## Sharing recipes by QR code
+
+* **Share:** in the recipe library, a recipe's menu has "Share as QR code". It shows the code and can
+  share it as an image with the recipe's name ("Share image"). "Share as file" still exports the
+  `.json` recipe file.
+* **Import:** the library's IMPORT menu has three options:
+  * "Scan QR code": the Google Play services code scanner, so Noira needs no extra camera permission.
+    The scanner is downloaded by Play services on first use.
+  * "QR code from a picture": a screenshot or photo of a code, read on the device with zxing.
+  * "Recipe file".
+* **Payload** (`RecipeQr`): `noira://r/1/` + base64url(deflate(compact recipe JSON)), about 700
+  characters for the built-ins. QR level M; payloads over 1800 characters are refused and shared as a
+  file instead. Being a link, a code scanned with the phone's own camera app can open Noira
+  (`noira://r` intent filter), which asks "Add …?" before importing.
+* Imports go through the same validation and id handling as recipe files.
+* Tests check that every built-in survives payload → QR image → scan → recipe, and that malformed codes
+  are rejected.

@@ -14,8 +14,8 @@ android {
         applicationId = "com.filmcraft.camera"
         minSdk = 33
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.15.1"
+        versionCode = 28
+        versionName = "0.16.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -63,6 +63,10 @@ dependencies {
     ksp(libs.hilt.compiler)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.exifinterface)
+    // QR codes: zxing (pure Java) draws them and reads them from photos; the Play services code
+    // scanner reads them live without the app needing camera access of its own.
+    implementation(libs.zxing.core)
+    implementation(libs.play.services.code.scanner)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.runner)

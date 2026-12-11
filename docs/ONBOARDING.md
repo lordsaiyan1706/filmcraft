@@ -7,7 +7,7 @@ number and a headline per page — no supporting paragraphs or marketing caption
 |---|---|---|
 | 01 Welcome | Photography, your way. | A photograph rendered in the Kerbside recipe inside viewfinder corner marks; fallback: drawn lens/iris |
 | 02 Film simulations | Every frame has a character. | The same photograph in five built-in recipes (Kerbside, Golden Hours, Summer 1987, Anamorphic, Silver Street), cross-fading; tap a thumbnail to choose; fallback: the colour checker rendered through each look |
-| 03 Recipes | Make it yours. | The real values of the Kerbside recipe (film, DR, highlights, shadows, colour, colour chrome, grain, white balance) with proportional tracks that draw in |
+| 03 Recipes | Make it yours. Share it. | The real values of the Kerbside recipe (film, DR, highlights, shadows, colour, colour chrome, grain, white balance) with proportional tracks that draw in, and the recipe's real, scannable QR code ("Share by QR code") |
 | 04 Computational | More than a filter. | Draggable before/after: the unprocessed source vs. the same frame in Kerbside |
 | 05 Ready | Your perspective. Your camera. | An iris that opens; the page turns to the camera's ink and "Open Camera" fades into the viewfinder |
 

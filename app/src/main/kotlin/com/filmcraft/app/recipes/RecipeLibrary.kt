@@ -123,24 +123,31 @@ fun RecipeLibraryScreen(vm: CameraViewModel, onBack: () -> Unit, onEdit: (String
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val text = withContext(Dispatchers.IO) { readText(context, uri) }
-            message = if (text == null) "Could not read the file (too large or unreadable)." else {
-                val r = vm.importRecipes(text)
-                when {
-                    r.error != null -> "Import failed: ${r.error}"
-                    else -> "Imported ${r.imported.size} recipe${if (r.imported.size == 1) "" else "s"}" +
-                        if (r.warnings.isNotEmpty()) " (${r.warnings.size} adjusted: ${r.warnings.first()})" else ""
-                }
-            }
+            message = if (text == null) "Could not read the file (too large or unreadable)." else importMessage(vm, text)
         }
     }
+    val qrImport = rememberQrImport(
+        onRecipeText = { json -> scope.launch { message = importMessage(vm, json) } },
+        onMessage = { message = it },
+    )
+    var importMenu by remember { mutableStateOf(false) }
+    var sharingQr by remember { mutableStateOf<Recipe?>(null) }
 
     Column(Modifier.fillMaxSize().background(FcColors.Ink).safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("‹", style = FcType.Title, modifier = Modifier.clickable(onClick = onBack).padding(end = 16.dp))
             Text("Recipes", style = FcType.Title, modifier = Modifier.weight(1f))
             Text("GUIDE", style = FcType.Label.copy(color = FcColors.Amber), modifier = Modifier.clickable(onClick = onGuide).padding(8.dp))
-            Text("IMPORT", style = FcType.Label.copy(color = FcColors.Amber),
-                modifier = Modifier.clickable { importer.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*")) }.padding(8.dp))
+            Box {
+                Text("IMPORT", style = FcType.Label.copy(color = FcColors.Amber), modifier = Modifier.clickable { importMenu = true }.padding(8.dp))
+                DropdownMenu(expanded = importMenu, onDismissRequest = { importMenu = false }) {
+                    DropdownMenuItem(text = { Text("Scan QR code") }, onClick = { importMenu = false; qrImport.scan() })
+                    DropdownMenuItem(text = { Text("QR code from a picture") }, onClick = { importMenu = false; qrImport.fromPhoto() })
+                    DropdownMenuItem(text = { Text("Recipe file") }, onClick = {
+                        importMenu = false; importer.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*"))
+                    })
+                }
+            }
             val mine = ui.library.filter { RecipeOps.isEditable(it) }
             if (mine.isNotEmpty()) Text("EXPORT ALL", style = FcType.Label.copy(color = FcColors.Amber),
                 modifier = Modifier.clickable { share(context, vm.exportRecipes(mine.map { it.id }), "filmcraft-recipes") }.padding(8.dp))
@@ -164,7 +171,8 @@ fun RecipeLibraryScreen(vm: CameraViewModel, onBack: () -> Unit, onEdit: (String
                                     DropdownMenuItem(text = { Text(if (editable) "Edit" else "Edit a copy") }, onClick = { menu = false; onEdit(r.id) })
                                     DropdownMenuItem(text = { Text("Duplicate") }, onClick = { menu = false; vm.duplicateRecipe(r.id) })
                                     if (editable) DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = r })
-                                    DropdownMenuItem(text = { Text("Share / export") }, onClick = {
+                                    DropdownMenuItem(text = { Text("Share as QR code") }, onClick = { menu = false; sharingQr = r })
+                                    DropdownMenuItem(text = { Text("Share as file") }, onClick = {
                                         menu = false; share(context, vm.exportRecipes(listOf(r.id)), r.name)
                                     })
                                     if (editable) DropdownMenuItem(text = { Text("Delete", color = FcColors.Signal) }, onClick = { menu = false; deleting = r })
@@ -178,6 +186,7 @@ fun RecipeLibraryScreen(vm: CameraViewModel, onBack: () -> Unit, onEdit: (String
         }
     }
 
+    sharingQr?.let { r -> RecipeQrDialog(r, onDismiss = { sharingQr = null }) }
     sample?.let { r -> SampleRecipeDialog(r, onDismiss = { sample = null }, onEditCopy = { sample = null; onEdit(r.id) }) }
     renaming?.let { r ->
         var name by remember(r.id) { mutableStateOf(r.name) }
@@ -197,6 +206,16 @@ fun RecipeLibraryScreen(vm: CameraViewModel, onBack: () -> Unit, onEdit: (String
             confirmButton = { TextButton(onClick = { vm.deleteRecipe(r.id); deleting = null }) { Text("Delete", color = FcColors.Signal) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
+    }
+}
+
+/** Imports recipe-file text and describes the result for the library's message line. */
+suspend fun importMessage(vm: CameraViewModel, text: String): String {
+    val r = vm.importRecipes(text)
+    return when {
+        r.error != null -> "Import failed: ${r.error}"
+        else -> "Imported " + (r.imported.singleOrNull()?.let { "“${it.name}”" } ?: "${r.imported.size} recipes") +
+            if (r.warnings.isNotEmpty()) " (${r.warnings.size} adjusted: ${r.warnings.first()})" else ""
     }
 }
 

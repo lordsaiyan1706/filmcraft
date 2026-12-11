@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,10 +62,28 @@ import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    /** A recipe link (noira://r/...) this activity was opened with, until the user answers. */
+    private val recipeLink = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { FilmCraftTheme { App() } }
+        if (savedInstanceState == null) takeLink(intent)
+        setContent {
+            FilmCraftTheme {
+                val link by recipeLink.collectAsStateWithLifecycle()
+                App(link, onLinkHandled = { recipeLink.value = null })
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        takeLink(intent)
+    }
+
+    private fun takeLink(intent: android.content.Intent?) {
+        if (intent?.action == android.content.Intent.ACTION_VIEW) intent.dataString?.let { recipeLink.value = it }
     }
 }
 
@@ -76,7 +95,7 @@ class StartViewModel @Inject constructor(settings: SettingsRepository) : ViewMod
 }
 
 @Composable
-private fun App() {
+private fun App(recipeLink: String?, onLinkHandled: () -> Unit) {
     val start: StartViewModel = hiltViewModel()
     val done by start.onboardingDone.collectAsStateWithLifecycle()
     // Settings load in a few ms; until then show the camera's ink so nothing flashes.
@@ -142,6 +161,40 @@ private fun App() {
         composable("validation") { ValidationScreen(hiltViewModel(), onBack = { nav.popBackStack() }) }
         composable("audit") { AuditScreen(hiltViewModel(), onBack = { nav.popBackStack() }) }
     }
+    if (recipeLink != null) RecipeLinkDialog(recipeLink, cameraVm, onDone = onLinkHandled)
+}
+
+/** Confirms adding a recipe opened from a QR-code link, then imports it. */
+@Composable
+private fun RecipeLinkDialog(link: String, vm: CameraViewModel, onDone: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val json = remember(link) { com.filmcraft.recipe.RecipeQr.decode(link) }
+    val name = remember(json) {
+        json?.let { (com.filmcraft.recipe.RecipeCodec.decode(it) as? com.filmcraft.recipe.DecodeResult.Success)?.recipes?.singleOrNull()?.name }
+    }
+    if (json == null || name == null) {
+        androidx.compose.runtime.LaunchedEffect(link) {
+            android.widget.Toast.makeText(context, "That link is not a valid Noira recipe.", android.widget.Toast.LENGTH_LONG).show()
+            onDone()
+        }
+        return
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("Add “$name”?") },
+        text = { Text("A shared recipe. It is added to your recipes; nothing else changes.") },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                scope.launch {
+                    val msg = com.filmcraft.app.recipes.importMessage(vm, json)
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                }
+                onDone()
+            }) { Text("Add") }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDone) { Text("Cancel") } },
+    )
 }
 
 /** Asks for the camera when the camera is first shown (not before the introduction). */

@@ -86,7 +86,7 @@ object RecipeGuideContent {
         ),
         Page(
             "YOUR TURN", "Make your own.",
-            "Start from the current look and adjust it on the live viewfinder.",
+            "Start from the current look and adjust it on the live viewfinder. Share it as a QR code; scan one to import it.",
             Kind.CREATE,
         ),
     )
