@@ -34,6 +34,9 @@ import com.filmcraft.app.audit.AuditScreen
 import com.filmcraft.app.camera.CameraScreen
 import com.filmcraft.app.camera.CameraViewModel
 import com.filmcraft.app.settings.SettingsScreen
+import com.filmcraft.app.gallery.GalleryScreen
+import com.filmcraft.app.gallery.PhotoScreen
+import android.net.Uri
 import com.filmcraft.app.recipes.RecipeLibraryScreen
 import com.filmcraft.app.validation.ValidationScreen
 import com.filmcraft.design.FcColors
@@ -78,7 +81,20 @@ private fun App() {
         return
     }
     NavHost(nav, startDestination = "camera") {
-        composable("camera") { CameraScreen(cameraVm, onOpenSettings = { nav.navigate("settings") }, onOpenLibrary = { nav.navigate("library") }) }
+        composable("camera") {
+            CameraScreen(
+                cameraVm, onOpenSettings = { nav.navigate("settings") }, onOpenLibrary = { nav.navigate("library") },
+                onOpenGallery = { uri -> if (uri != null) nav.navigate("photo/${Uri.encode(uri.toString())}") else nav.navigate("gallery") },
+            )
+        }
+        composable("gallery") {
+            GalleryScreen(hiltViewModel(), onBack = { nav.popBackStack() }, onOpen = { uri -> nav.navigate("photo/${Uri.encode(uri.toString())}") })
+        }
+        composable("photo/{uri}") {
+            PhotoScreen(hiltViewModel(), onBack = { nav.popBackStack() }, onAll = {
+                nav.navigate("gallery") { popUpTo("camera") }
+            })
+        }
         composable("library") {
             RecipeLibraryScreen(cameraVm, onBack = { nav.popBackStack() }, onEdit = { id -> cameraVm.startEditing(id); nav.popBackStack() })
         }

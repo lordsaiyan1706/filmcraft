@@ -81,6 +81,14 @@ The GPU checks also run as instrumented tests (no camera needed):
 3. Run the self-test: **RAW development (GPU vs reference)** must PASS; **RAW development (last
    photo)** shows the exposure correction used.
 
+## Gallery checks (0.6.0)
+1. Take a few photos, then tap **VIEW** (bottom left): the photo opens in FilmCraft.
+2. Drag across the photo: left of the line is the image before the recipe, right is the photo.
+3. **RE-RENDER** → tap different recipes: a preview appears within ~1 s; **SAVE AS NEW PHOTO**
+   creates `FC_…_r1.jpg` next to the original (the original is unchanged).
+4. **ALL** shows the grid; **SHARE**, **OPEN** and **DELETE** (Android asks to confirm) work.
+5. Settings → Gallery shows the space used by sources; **CLEAR SOURCES** frees it.
+
 ## Recipe files
 Recipes are JSON with extension `.fcrecipe`:
 ```json

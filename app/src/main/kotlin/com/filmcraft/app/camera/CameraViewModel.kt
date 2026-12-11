@@ -66,6 +66,8 @@ import com.filmcraft.storage.StorageEstimator
 import com.filmcraft.storage.recipes.ImportResult
 import com.filmcraft.storage.recipes.LutCache
 import com.filmcraft.storage.recipes.RecipeStore
+import com.filmcraft.storage.sources.SourceInfo
+import com.filmcraft.storage.sources.SourceStore
 import com.filmcraft.recipe.RecipeOps
 import com.filmcraft.recipe.RecipeValidator
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -110,6 +112,7 @@ class CameraViewModel @Inject constructor(
     private val captureLog: CaptureLog,
     private val recipes: RecipeStore,
     private val lutCache: LutCache,
+    private val sources: SourceStore,
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(CameraUiState())
@@ -305,6 +308,8 @@ class CameraViewModel @Inject constructor(
 
     private fun onSettings(s: AppSettings) {
         val prev = _ui.value.settings
+        sources.budgetBytes = s.sourceBudgetMb.toLong() * 1024 * 1024
+        if (settingsLoaded && prev.sourceBudgetMb != s.sourceBudgetMb) viewModelScope.launch(Dispatchers.IO) { sources.evict() }
         val recipe = recipes.byId(s.activeRecipeId) ?: BuiltInRecipes.DEFAULT
         _ui.update {
             it.copy(
@@ -648,12 +653,12 @@ class CameraViewModel @Inject constructor(
             }
             still.renderRaw(
                 RawInput(raw.data, raw.meta), gain, rawDenoise(pair.recipe), pair.look.lut, pair.look.spatial,
-                shot.metadata.rotationDegrees, mirror = false, seed = seed,
+                shot.metadata.rotationDegrees, mirror = false, seed = seed, alsoOriginal = sources.enabled,
             )
         } else {
             still.render(
                 StillInput(f.width, f.height, f.y, f.u, f.v), pair.look.lut, pair.look.spatial,
-                shot.metadata.rotationDegrees, mirror = false, seed = seed, alsoOriginal = settings.keepOriginal,
+                shot.metadata.rotationDegrees, mirror = false, seed = seed, alsoOriginal = settings.keepOriginal || sources.enabled,
             )
         }
         val m = shot.metadata
@@ -669,7 +674,19 @@ class CameraViewModel @Inject constructor(
         val base = PhotoExporter.baseName(m.wallTimeMs)
         val saveStart = SystemClock.elapsedRealtime()
         val saved = exporter.saveJpeg(out.processed, settings.jpegQuality, exportMeta, base)
-        val originalUri = (out.original ?: ispOut?.original)?.let { exporter.saveJpeg(it, settings.jpegQuality, exportMeta.copy(pipeline = "ISP"), base, "_original").uri }
+        // "_original" in the gallery is always the camera's image without a recipe (when asked for).
+        val cameraOriginal = if (raw != null) ispOut?.original else out.original
+        val originalUri = if (settings.keepOriginal) cameraOriginal?.let { exporter.saveJpeg(it, settings.jpegQuality, exportMeta.copy(pipeline = "ISP"), base, "_original").uri } else null
+        // App-private source for re-rendering: the same development as the photo, without the recipe.
+        out.original?.let { src ->
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    sources.put(
+                        SourceInfo(base, m.wallTimeMs, src.width, src.height, if (raw != null) "RAW" else "ISP", pair.plan.appliedDrStops, recipe.id, recipe.name),
+                    ) { os -> src.compress(android.graphics.Bitmap.CompressFormat.JPEG, SOURCE_QUALITY, os) }
+                }
+            }.onFailure { Log.w(TAG, "source not kept: ${it.message}") }
+        }
         val ispUri = ispOut?.processed?.let { exporter.saveJpeg(it, settings.jpegQuality, exportMeta.copy(pipeline = "ISP"), base, "_isp").uri }
         val dngUri = shot.dng?.let { exporter.saveDng(it, base, m.wallTimeMs) }
         val saveMs = SystemClock.elapsedRealtime() - saveStart
@@ -707,6 +724,9 @@ class CameraViewModel @Inject constructor(
     }
 
     fun lastPhoto(): Uri? = _ui.value.lastPhotoUri
+
+    suspend fun sourceUsageBytes(): Long = withContext(Dispatchers.IO) { sources.usedBytes() }
+    fun clearSources() = viewModelScope.launch(Dispatchers.IO) { sources.clear() }
 
     /** True when this GPU can develop RAW frames (checked once). */
     private var rawGpu = false
@@ -775,6 +795,7 @@ class CameraViewModel @Inject constructor(
         private val BAKE_THREADS = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
         private const val PREVIEW_LUT_SIZE = 33
         private const val RAW_MATCH_STRIDE = 16
+        private const val SOURCE_QUALITY = 95
         private const val FULL_BAKE_IDLE_MS = 300L
         private const val INTERACTIVE_DEBOUNCE_MS = 24L
 

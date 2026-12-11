@@ -16,6 +16,10 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -71,6 +75,22 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
             listOf(85, 92, 95, 98).forEach { q -> FcChip("$q", s.jpegQuality == q, { vm.updateSettings { it.copy(jpegQuality = q) } }) }
         }
+        Section("GALLERY")
+        Text("Keep sources for re-rendering", style = FcType.Body)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            listOf("OFF" to 0, "1 GB" to 1024, "3 GB" to 3072).forEach { (l, mb) ->
+                FcChip(l, s.sourceBudgetMb == mb, { vm.updateSettings { it.copy(sourceBudgetMb = mb) } })
+            }
+        }
+        var used by remember { mutableStateOf<Long?>(null) }
+        var refresh by remember { mutableStateOf(0) }
+        LaunchedEffect(s.sourceBudgetMb, refresh) { used = vm.sourceUsageBytes() }
+        Text(
+            "An unprocessed copy of each new photo is kept privately by the app so it can be re-rendered with another " +
+                "recipe later (oldest removed first). Used: ${used?.let { "%.0f MB".format(it / 1048576.0) } ?: "…"}",
+            style = FcType.Caption,
+        )
+        Text("CLEAR SOURCES", style = FcType.Label.copy(color = FcColors.Amber), modifier = Modifier.clickable { vm.clearSources(); refresh++ }.padding(vertical = 8.dp))
         Section("DIAGNOSTICS")
         Toggle("Performance overlay (measured)", s.perfOverlay) { v -> vm.updateSettings { it.copy(perfOverlay = v) } }
         Text("Camera capability report", style = FcType.Body.copy(color = FcColors.Amber), modifier = Modifier.clickable(onClick = onAudit).padding(vertical = 12.dp))

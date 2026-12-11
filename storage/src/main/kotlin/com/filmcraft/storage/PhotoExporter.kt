@@ -63,6 +63,34 @@ class PhotoExporter @Inject constructor(private val context: Context) {
             }
         }
 
+    /**
+     * Saves a re-rendered photo as a new file next to the original, copying the original's
+     * capture EXIF (exposure, lens, time) and recording the new recipe.
+     */
+    suspend fun saveRerender(
+        bitmap: Bitmap, quality: Int, original: Uri, fileName: String, wallTimeMs: Long, recipeName: String, profileName: String, recipeId: String,
+    ): SavedPhoto = withContext(Dispatchers.IO) {
+        val t0 = SystemClock.elapsedRealtime()
+        val tmp = File(context.cacheDir, "rerender_${System.nanoTime()}.jpg")
+        try {
+            FileOutputStream(tmp).use { bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it) }
+            val src = context.contentResolver.openInputStream(original)?.use { ExifInterface(it) }
+            val exif = ExifInterface(tmp)
+            if (src != null) COPIED_TAGS.forEach { t -> src.getAttribute(t)?.let { exif.setAttribute(t, it) } }
+            exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+            exif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, bitmap.width.toString())
+            exif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, bitmap.height.toString())
+            exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, "$recipeName ($profileName)")
+            exif.setAttribute(ExifInterface.TAG_USER_COMMENT, "FilmCraft recipe=$recipeId; profile=$profileName; rerendered")
+            exif.saveAttributes()
+            val t1 = SystemClock.elapsedRealtime()
+            val uri = insert(fileName, "image/jpeg", wallTimeMs) { out -> tmp.inputStream().use { it.copyTo(out, 1 shl 16) } }
+            SavedPhoto(uri, tmp.length(), t1 - t0, SystemClock.elapsedRealtime() - t1)
+        } finally {
+            tmp.delete()
+        }
+    }
+
     suspend fun saveDng(dng: ByteArray, baseName: String, wallTimeMs: Long): Uri = withContext(Dispatchers.IO) {
         insert("$baseName.dng", "image/x-adobe-dng", wallTimeMs) { it.write(dng) }
     }
@@ -118,6 +146,15 @@ class PhotoExporter @Inject constructor(private val context: Context) {
 
     companion object {
         const val ALBUM = "FilmCraft"
+
+        /** Capture facts carried over to re-rendered versions. */
+        val COPIED_TAGS = listOf(
+            ExifInterface.TAG_DATETIME, ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_DATETIME_DIGITIZED,
+            ExifInterface.TAG_OFFSET_TIME_ORIGINAL, ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL, ExifInterface.TAG_SOFTWARE,
+            ExifInterface.TAG_LENS_MODEL, ExifInterface.TAG_COLOR_SPACE, ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+            ExifInterface.TAG_EXPOSURE_TIME, ExifInterface.TAG_F_NUMBER, ExifInterface.TAG_FOCAL_LENGTH,
+            ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, ExifInterface.TAG_FLASH,
+        )
 
         fun baseName(timeMs: Long): String = "FC_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(timeMs))
     }

@@ -199,6 +199,15 @@ guessed: if a frame lacks black/white levels, gains or a colour matrix, the phot
 camera-processed path and the app says why. The viewfinder remains ISP-based, which is why the
 feature is labelled beta.
 
+### Gallery and re-rendering (phase 7)
+Every capture also keeps an app-private **source**: the same development (ISP or RAW) rendered
+without the recipe, JPEG q95, with its capture facts (`SourceStore`, budget 0/1/3 GB, oldest
+evicted first). Re-rendering applies a different recipe to the source on the GPU
+(`StillRenderer.renderBitmap`, same finish/LUT/grain code as captures) with the capture's DR
+compensation; white balance and exposure stay as shot because they were applied by the camera.
+Results are saved as new files (`FC_…_rN.jpg`) with the original's capture EXIF; originals are
+never modified, and deletion always goes through Android's own confirmation.
+
 ## 6. Standard Android vs custom
 
 | Area | Standard (platform) | Custom (FilmCraft) |
@@ -235,6 +244,6 @@ feature is labelled beta.
 | 3 | On-device validation: self-test (GPU colour parity, rotation, DNG structure, measured fps benchmark, capture timing), instrumented GPU tests | done on S25U: colour + geometry PASS; DNG check and fps benchmark still to run |
 | 4 | RAW development (beta, opt-in): own demosaic, shading, WB, colour matrix, noise reduction, filmic base curve, exposure matched to the ISP frame; feeds the same engine/LUT | done (host-tested; device check pending). Display P3 output moved to phase 8 |
 | 5 | Recipe editor with live preview (fast 33³ LUT while dragging, 65³ when idle and for every photo), hold-to-compare, user library (favourites, duplicate, rename, delete), `.fcrecipe` import/export, disk LUT cache, recipe noise-reduction mapped to HAL modes | done (host-tested; device check pending) |
-| 6 | Multi-frame: burst align/merge for noise and HDR where reliable | |
-| 7 | Gallery with before/after (unprocessed copy already saved), re-render with another recipe | |
+| 6 | Multi-frame: burst align/merge for noise and HDR where reliable | next — waits on device results of the RAW development beta |
+| 7 | In-app gallery: grid, photo view with before/after wipe, re-render with another recipe (live preview, saved as a new `_rN` file with the original's EXIF), share/open/delete (system-confirmed); app-private sources with a size budget | done (host-tested; device check pending) |
 | 8 | Night extension (exposed on S25U), 10-bit HLG capture for highlight headroom, Display P3 output. (200 MP: not exposed to apps on S25U — dropped) | |

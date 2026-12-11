@@ -26,6 +26,8 @@ data class AppSettings(
     /** Develop photos from the RAW sensor data with FilmCraft's own pipeline (beta). */
     val rawProcessing: Boolean = false,
     val keepOriginal: Boolean = false,
+    /** App-private space for unprocessed sources used to re-render photos (0 = off). */
+    val sourceBudgetMb: Int = 1024,
     val jpegQuality: Int = 95,
     val targetFps: Int = 30,
     val perfOverlay: Boolean = false,
@@ -47,6 +49,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
         val raw = booleanPreferencesKey("raw")
         val rawProcessing = booleanPreferencesKey("raw_processing")
         val keepOriginal = booleanPreferencesKey("keep_original")
+        val sourceBudget = intPreferencesKey("source_budget_mb")
         val quality = intPreferencesKey("jpeg_quality")
         val fps = intPreferencesKey("target_fps")
         val perf = booleanPreferencesKey("perf_overlay")
@@ -65,6 +68,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
             rawEnabled = p[K.raw] ?: d.rawEnabled,
             rawProcessing = p[K.rawProcessing] ?: d.rawProcessing,
             keepOriginal = p[K.keepOriginal] ?: d.keepOriginal,
+            sourceBudgetMb = p[K.sourceBudget] ?: d.sourceBudgetMb,
             jpegQuality = (p[K.quality] ?: d.jpegQuality).coerceIn(70, 100),
             targetFps = p[K.fps] ?: d.targetFps,
             perfOverlay = p[K.perf] ?: d.perfOverlay,
@@ -79,7 +83,8 @@ class SettingsRepository @Inject constructor(private val context: Context) {
                 activeRecipeId = p[K.recipe] ?: AppSettings().activeRecipeId,
                 grid = p[K.grid]?.let { runCatching { GridMode.valueOf(it) }.getOrNull() } ?: AppSettings().grid,
                 histogram = p[K.histogram] ?: true, focusPeaking = p[K.peaking] ?: false, zebra = p[K.zebra] ?: false,
-                rawEnabled = p[K.raw] ?: false, rawProcessing = p[K.rawProcessing] ?: false, keepOriginal = p[K.keepOriginal] ?: false, jpegQuality = p[K.quality] ?: 95,
+                rawEnabled = p[K.raw] ?: false, rawProcessing = p[K.rawProcessing] ?: false, keepOriginal = p[K.keepOriginal] ?: false,
+                sourceBudgetMb = p[K.sourceBudget] ?: AppSettings().sourceBudgetMb, jpegQuality = p[K.quality] ?: 95,
                 targetFps = p[K.fps] ?: 30, perfOverlay = p[K.perf] ?: false, lastLensKey = p[K.lens],
                 avgJpegBytes = p[K.avgJpeg] ?: StorageEstimator.DEFAULT_JPEG_BYTES,
             )
@@ -92,6 +97,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
             p[K.raw] = n.rawEnabled
             p[K.rawProcessing] = n.rawProcessing
             p[K.keepOriginal] = n.keepOriginal
+            p[K.sourceBudget] = n.sourceBudgetMb
             p[K.quality] = n.jpegQuality
             p[K.fps] = n.targetFps
             p[K.perf] = n.perfOverlay

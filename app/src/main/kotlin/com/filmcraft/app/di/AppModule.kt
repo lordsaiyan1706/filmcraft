@@ -6,6 +6,7 @@ import com.filmcraft.gpu.PreviewRenderer
 import com.filmcraft.gpu.StillRenderer
 import com.filmcraft.storage.recipes.LutCache
 import com.filmcraft.storage.recipes.RecipeStore
+import com.filmcraft.storage.sources.SourceStore
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -38,6 +39,12 @@ object AppModule {
     @Provides
     @Singleton
     fun lutCache(@ApplicationContext c: Context): LutCache = LutCache(java.io.File(c.cacheDir, "luts"))
+
+    /** Unprocessed sources for re-rendering (app-private; budget applied from settings). */
+    @Provides
+    @Singleton
+    fun sourceStore(@ApplicationContext c: Context): SourceStore =
+        SourceStore(java.io.File(c.filesDir, "sources"), budgetBytes = 1024L * 1024 * 1024)
 
     /** Separate GL context/thread for full-resolution processing. */
     @Provides

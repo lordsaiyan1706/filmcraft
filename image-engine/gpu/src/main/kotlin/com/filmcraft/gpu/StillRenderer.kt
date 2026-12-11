@@ -154,6 +154,39 @@ class StillRenderer {
         return bmp to readMs
     }
 
+    /**
+     * Applies a look to an already upright, display-referred image (a kept source): same LUT,
+     * sharpening, grain and dither as a capture. Grain is sized to this image's dimensions, so a
+     * downscaled preview and the full-size result look alike.
+     */
+    suspend fun renderBitmap(source: Bitmap, lut: Lut3D, spatial: SpatialParams, seed: Int): StillOutput =
+        suspendCancellableCoroutine { cont ->
+            handler.post {
+                try {
+                    ensureGl()
+                    val w = source.width; val h = source.height
+                    require(w <= maxTexture && h <= maxTexture) { "Image ${w}x$h exceeds GL_MAX_TEXTURE_SIZE $maxTexture" }
+                    val t0 = SystemClock.elapsedRealtime()
+                    if (uploadedLut !== lut) { lutTex = Gl.uploadLut(lutTex, lut); uploadedLut = lut }
+                    val src = if (source.config == Bitmap.Config.ARGB_8888) source else source.copy(Bitmap.Config.ARGB_8888, false)
+                    val tex = IntArray(1).also { GLES30.glGenTextures(1, it, 0) }[0]
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+                    android.opengl.GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, src, 0)
+                    if (src !== source) src.recycle()
+                    val out = finishPass(tex, w, h, w, h, 0, false, spatial, lut, seed, original = false)
+                    Gl.deleteTexture(tex)
+                    Gl.checkError("bitmap")
+                    val total = SystemClock.elapsedRealtime() - t0
+                    cont.resume(StillOutput(out.first, null, total - out.second, out.second))
+                } catch (t: Throwable) {
+                    Log.e(TAG, "bitmap render failed", t)
+                    cont.resumeWithException(t)
+                }
+            }
+        }
+
     /** True when this GPU can run [renderRaw] (needs half-float render targets). */
     suspend fun supportsRaw(): Boolean = suspendCancellableCoroutine { cont ->
         handler.post { runCatching { ensureGl(); cont.resume(halfFloatTarget) }.onFailure { cont.resumeWithException(it) } }
@@ -165,11 +198,11 @@ class StillRenderer {
      */
     suspend fun renderRaw(
         input: RawInput, exposureGain: Double, denoise: DenoiseParams, lut: Lut3D, spatial: SpatialParams,
-        rotationDegrees: Int, mirror: Boolean, seed: Int,
+        rotationDegrees: Int, mirror: Boolean, seed: Int, alsoOriginal: Boolean = false,
     ): StillOutput = suspendCancellableCoroutine { cont ->
         handler.post {
             try {
-                cont.resume(renderRawOnGlThread(input, exposureGain, denoise, lut, spatial, rotationDegrees, mirror, seed))
+                cont.resume(renderRawOnGlThread(input, exposureGain, denoise, lut, spatial, rotationDegrees, mirror, seed, alsoOriginal))
             } catch (t: Throwable) {
                 Log.e(TAG, "raw render failed", t)
                 cont.resumeWithException(t)
@@ -179,6 +212,7 @@ class StillRenderer {
 
     private fun renderRawOnGlThread(
         input: RawInput, gain: Double, dn: DenoiseParams, lut: Lut3D, spatial: SpatialParams, rotation: Int, mirror: Boolean, seed: Int,
+        alsoOriginal: Boolean,
     ): StillOutput {
         ensureGl()
         check(halfFloatTarget) { "RAW development needs half-float render targets" }
@@ -263,10 +297,12 @@ class StillRenderer {
         val outW = if (rotated) h else w
         val outH = if (rotated) w else h
         val processed = finishPass(dispTex, w, h, outW, outH, rotation, mirror, spatial, lut, seed, original = false)
+        val original = if (alsoOriginal) finishPass(dispTex, w, h, outW, outH, rotation, mirror, spatial, lut, seed, original = true) else null
         Gl.deleteFramebuffer(dispFbo); Gl.deleteTexture(dispTex)
         Gl.checkError("raw")
         val total = SystemClock.elapsedRealtime() - t0
-        return StillOutput(processed.first, null, total - processed.second, processed.second)
+        val readback = processed.second + (original?.second ?: 0)
+        return StillOutput(processed.first, original?.first, total - readback, readback)
     }
 
     /**

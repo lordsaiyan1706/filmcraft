@@ -77,7 +77,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
-fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary: () -> Unit) {
+fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary: () -> Unit, onOpenGallery: (android.net.Uri?) -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val vf by vm.viewfinder.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -117,12 +117,7 @@ fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary:
                 onChange = vm::updateDraft, onSave = vm::saveDraft, onCancel = vm::discardDraft, onCompare = vm::setCompare,
             )
         } else {
-            ControlDeck(vm, ui, vf, onGallery = {
-                ui.lastPhotoUri?.let { uri ->
-                    val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    runCatching { context.startActivity(i) }
-                }
-            }, onRecipe = { showRecipes = true })
+            ControlDeck(vm, ui, vf, onGallery = { onOpenGallery(ui.lastPhotoUri) }, onRecipe = { showRecipes = true })
         }
     }
     if (showRecipes) RecipeSheet(
@@ -301,9 +296,9 @@ private fun ControlDeck(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderIn
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 28.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(52.dp).border(1.dp, FcColors.Line, RoundedCornerShape(8.dp)).clickable(enabled = ui.lastPhotoUri != null, onClick = onGallery),
+                Modifier.size(52.dp).border(1.dp, FcColors.Line, RoundedCornerShape(8.dp)).clickable(onClick = onGallery),
                 contentAlignment = Alignment.Center,
-            ) { Text(if (ui.lastPhotoUri != null) "VIEW" else "", style = FcType.Label) }
+            ) { Text(if (ui.lastPhotoUri != null) "VIEW" else "PHOTOS", style = FcType.Label) }
             Spacer(Modifier.weight(1f))
             ShutterButton(
                 enabled = ui.session is SessionState.Active && ui.lookReady && !ui.capturing,

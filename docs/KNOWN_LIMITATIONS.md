@@ -56,6 +56,9 @@ camera run at 30 fps with ~1.3–2.8 ms GPU per frame. Still unverified:
 * The shutter is hidden while the recipe editor is open (save or cancel to shoot).
 * Recipe "noise reduction" can only choose between the camera's modes (standard = HIGH_QUALITY,
   low = MINIMAL, off = OFF); there is no stronger-than-standard setting.
-* Gallery with before/after (an unprocessed copy can be saved per shot; viewing uses the system
-  viewer).
+* Re-rendering works for photos taken with 0.6.0 or later while their source is kept; older
+  photos only offer before/after when an `_original` was saved. Re-rendering cannot change white
+  balance, exposure or dynamic range (they were applied at capture). Sources are JPEG (8-bit), so
+  strong tone changes on re-render have less latitude than at capture.
+* The gallery shows only photos FilmCraft saved; there is no zoom in the photo view yet.
 * Video.
