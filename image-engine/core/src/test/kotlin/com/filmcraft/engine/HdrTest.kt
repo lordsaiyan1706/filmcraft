@@ -1,6 +1,7 @@
 package com.filmcraft.engine
 
 import com.filmcraft.engine.hdr.AlignmentField
+import com.filmcraft.engine.hdr.FrameSelector
 import com.filmcraft.engine.hdr.BurstMerge
 import com.filmcraft.engine.hdr.HdrMode
 import com.filmcraft.engine.hdr.HdrPlanner
@@ -143,5 +144,50 @@ class HdrSelfTestDataTest {
             val errs = (0 until f.tilesX * f.tilesY).map { i -> maxOf(abs(f.dx[i] + ox.toFloat()), abs(f.dy[i] + oy.toFloat())) }.sorted()
             assertTrue("shift ($ox,$oy): median error ${errs[errs.size / 2]}", errs[errs.size / 2] < 0.5)
         }
+    }
+}
+
+class HdrRecipeAndSelectionTest {
+    @Test fun toneStrengthsFollowRecipeShadowIntent() {
+        val neutral = HdrPlanner.toneStrengths(HdrMode.ON, 2, 0.0, 0.0)
+        val dark = HdrPlanner.toneStrengths(HdrMode.ON, 2, -2.0, 2.0)
+        val open = HdrPlanner.toneStrengths(HdrMode.ON, 2, 2.0, 0.0)
+        assertEquals(neutral.hold, dark.hold, 0.0) // highlights are always held
+        assertTrue(neutral.lift < neutral.hold)     // HDR mainly protects highlights
+        assertTrue(dark.lift < neutral.lift)
+        assertTrue(open.lift > neutral.lift)
+        assertEquals(0.0, HdrPlanner.toneStrengths(HdrMode.ON, 2, -2.0, 4.0).lift, 0.0)
+        assertEquals(0.0, HdrPlanner.toneStrengths(HdrMode.OFF, 0, 0.0, 0.0).hold, 0.0)
+    }
+
+    @Test fun gridLiftAndHoldAreIndependent() {
+        val cells = floatArrayOf(-6f, -6f, -1f, -1f) // two dark, two bright cells
+        val noLift = LocalTone.grid(cells, 2, 2, lift = 0.0, hold = 0.4)
+        val g = noLift.gainEv
+        assertTrue(g.filterIndexed { i, _ -> cells[i] < -3 }.all { it == 0f })   // shadows untouched
+        assertTrue(g.filterIndexed { i, _ -> cells[i] > -3 }.all { it <= 0f })   // highlights held (or neutral at the key)
+    }
+
+    private fun frame(w: Int, h: Int, blur: Int): ByteArray {
+        val sharp = DoubleArray(w * h) { i -> com.filmcraft.engine.hdr.SyntheticTexture.at((i % w).toDouble() * 3, (i / w).toDouble() * 3) }
+        return ByteArray(w * h) { i ->
+            val x = i % w; val y = i / w
+            var s = 0.0; var n = 0
+            for (d in -blur..blur) { val xx = (x + d).coerceIn(0, w - 1); s += sharp[y * w + xx]; n++ } // horizontal motion blur
+            ((s / n) * 255).roundToInt().coerceIn(0, 255).toByte()
+        }
+    }
+
+    @Test fun sharpestRecentFrameBecomesReferenceAndBlurredFramesAreDropped() {
+        val w = 200; val h = 150
+        // Newest first: slightly blurred, sharp, blurred, very blurred.
+        val s = listOf(frame(w, h, 1), frame(w, h, 0), frame(w, h, 2), frame(w, h, 6)).map { FrameSelector.sharpness(it, w, h) }
+        assertTrue(s[1] > s[0] && s[0] > s[2] && s[2] > s[3])
+        val order = FrameSelector.order(s)
+        assertEquals(1, order.first())
+        assertTrue("very blurred frame should be dropped: $s", 3 !in order)
+        // A sharper frame outside the recent window cannot become the reference (moment of the press).
+        assertEquals(0, FrameSelector.order(listOf(5.0, 4.0, 3.0, 100.0)).first())
+        assertEquals(listOf(0, 1), FrameSelector.order(listOf(10.0, 1.0)))
     }
 }

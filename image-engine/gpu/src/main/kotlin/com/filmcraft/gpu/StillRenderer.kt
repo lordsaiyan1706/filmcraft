@@ -287,11 +287,12 @@ class StillRenderer {
     }
 
     /**
-     * Resolves the merge, applies local tone mapping ([localTone] strength, 0 = off) and finishes
+     * Resolves the merge, applies local tone mapping ([lift] for dark regions, [hold] for bright
+     * ones, 0 = off) and finishes
      * like any still (LUT, sharpening, grain, orientation).
      */
     suspend fun mergeFinish(
-        localTone: Double, lut: Lut3D, spatial: SpatialParams, rotation: Int, mirror: Boolean, seed: Int, alsoOriginal: Boolean,
+        lift: Double, hold: Double, lut: Lut3D, spatial: SpatialParams, rotation: Int, mirror: Boolean, seed: Int, alsoOriginal: Boolean,
     ): StillOutput = gl {
         val m = merge ?: error("mergeBegin not called")
         val t0 = SystemClock.elapsedRealtime()
@@ -307,7 +308,7 @@ class StillRenderer {
         mergeRelease()
 
         var image = merged
-        if (localTone > 0) {
+        if (lift > 0 || hold > 0) {
             val cw = (w + LocalTone.CELL - 1) / LocalTone.CELL; val ch = (h + LocalTone.CELL - 1) / LocalTone.CELL
             val cellsTex = Gl.texture2D(GLES30.GL_RGBA8, cw, ch, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null, GLES30.GL_NEAREST)
             val cellsFbo = Gl.framebuffer(cellsTex)
@@ -323,7 +324,7 @@ class StillRenderer {
                 val hi = buf.get(i * 4).toInt() and 0xFF; val lo = buf.get(i * 4 + 1).toInt() and 0xFF
                 ((hi * 256 + lo) / 65535.0 * 18.0 - 16.0).toFloat()
             }
-            val grid = LocalTone.grid(cells, cw, ch, localTone)
+            val grid = LocalTone.grid(cells, cw, ch, lift, hold)
             val gridData = ByteBuffer.allocateDirect(cw * ch * 2 * 2).order(ByteOrder.nativeOrder())
             for (i in 0 until cw * ch) { gridData.putShort(HalfFloat.fromFloat(grid.base[i])); gridData.putShort(HalfFloat.fromFloat(grid.gainEv[i])) }
             gridData.position(0)

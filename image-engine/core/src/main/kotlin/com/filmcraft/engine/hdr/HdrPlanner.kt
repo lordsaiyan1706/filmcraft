@@ -25,6 +25,26 @@ object HdrPlanner {
         return (base + isoBoost).coerceIn(3, MAX_FRAMES)
     }
 
+    /** Local tone mapping: how much to lift dark regions and how much to hold bright ones. */
+    data class ToneStrengths(val lift: Double, val hold: Double)
+
+    /** Default share of shadow lifting relative to highlight holding: HDR mainly protects highlights. */
+    const val BASE_LIFT_SHARE = 0.6
+
+    /**
+     * Keeps the recipe in charge of the mood: highlights are always held (that is what the burst's
+     * headroom is for), but shadow lifting follows the recipe's own shadow intent — less for dark
+     * recipes (negative shadows, raised black point), a little more for open-shadow recipes.
+     *
+     * @param recipeShadows recipe tone.shadows (-2..+4)
+     * @param recipeBlackPoint recipe tone.blackPoint (-4 faded .. +4 crushed)
+     */
+    fun toneStrengths(mode: HdrMode, totalLiftStops: Int, recipeShadows: Double, recipeBlackPoint: Double): ToneStrengths {
+        val hold = localTone(mode, totalLiftStops)
+        val intent = (1.0 + 0.2 * recipeShadows - 0.15 * maxOf(recipeBlackPoint, 0.0)).coerceIn(0.0, 1.5)
+        return ToneStrengths(lift = hold * BASE_LIFT_SHARE * intent, hold = hold)
+    }
+
     /** Local tone-mapping strength (0..1). */
     fun localTone(mode: HdrMode, totalLiftStops: Int): Double = when (mode) {
         HdrMode.OFF -> 0.0

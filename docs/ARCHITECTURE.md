@@ -221,9 +221,15 @@ of zero-shutter-lag HDR+); no Google code or binaries are used. While HDR is on:
   and zoom, sensor exposure within 20%), copies them out of the camera buffers (~100 ms) and
   returns — no burst after the press, nothing to hold still for. If the ring cannot supply two
   frames (just switched on), a normal single shot is taken.
-* In the background, `TileAligner` aligns each frame to the newest one, the GPU merges them with
-  ghost rejection, `LocalTone` compresses large-scale brightness, and the photo gets exactly the
-  viewfinder's look (same LUT and DR lift).
+* In the background, `FrameSelector` makes the sharpest of the three newest frames the reference
+  (as HDR+ does) and leaves out frames below half its sharpness (mean squared Laplacian of luma);
+  `TileAligner` aligns the rest to it, the GPU merges them with ghost rejection, and `LocalTone`
+  compresses large-scale brightness. The photo gets exactly the viewfinder's look (same LUT and
+  DR lift).
+* **The recipe stays in charge of the mood:** local tone mapping always holds highlights (that is
+  what the burst's headroom is for) but lifts shadows only at 60% of that strength, scaled by the
+  recipe's own shadow intent (`tone.shadows`, `tone.blackPoint`) — a dark, crushed recipe gets no
+  shadow lift, an open-shadow recipe a little more (`HdrPlanner.toneStrengths`).
 
 Image buffers: the YUV reader holds ring frames plus 4 buffers for the camera; it is drained on
 every callback and after every release, so a full reader never loses a frame (this was the cause

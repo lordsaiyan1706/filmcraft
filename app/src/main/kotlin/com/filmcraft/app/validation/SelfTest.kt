@@ -238,7 +238,7 @@ class SelfTest(
         val t0 = android.os.SystemClock.elapsedRealtime()
         still.mergeBegin(StillInput(w, h, ys[0], chroma, chroma))
         ys.drop(1).zip(fields).forEach { (y, f) -> still.mergeAdd(StillInput(w, h, y, chroma, chroma), f) }
-        val out = still.mergeFinish(0.4, identityLut, noSpatial, 0, false, 1, alsoOriginal = false)
+        val out = still.mergeFinish(0.4, 0.4, identityLut, noSpatial, 0, false, 1, alsoOriginal = false)
         val ms = android.os.SystemClock.elapsedRealtime() - t0
         val px = IntArray(w * h).also { out.processed.getPixels(it, 0, w, 0, 0, w, h) }
         out.processed.recycle()

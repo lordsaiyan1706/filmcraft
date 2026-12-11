@@ -38,8 +38,16 @@ object LocalTone {
 
     fun log2(x: Double) = ln(max(x, EPS)) / ln(2.0)
 
-    /** Builds the grid from cell means of log2 luminance ([cellLog], cw x ch). */
-    fun grid(cellLog: FloatArray, cw: Int, ch: Int, strength: Double): GainGrid {
+    /** Builds the grid with the same strength for lifting shadows and holding highlights. */
+    fun grid(cellLog: FloatArray, cw: Int, ch: Int, strength: Double): GainGrid = grid(cellLog, cw, ch, strength, strength)
+
+    /**
+     * Builds the grid from cell means of log2 luminance ([cellLog], cw x ch). [lift] scales the
+     * brightening of regions darker than the scene key, [hold] the darkening of brighter ones, so
+     * highlight recovery and shadow lifting can be controlled separately (the recipe decides how
+     * dark shadows should stay).
+     */
+    fun grid(cellLog: FloatArray, cw: Int, ch: Int, lift: Double, hold: Double): GainGrid {
         val r = 2 * GRID_SPATIAL_SIGMA.toInt()
         val base = FloatArray(cw * ch)
         for (y in 0 until ch) for (x in 0 until cw) {
@@ -54,7 +62,10 @@ object LocalTone {
             base[y * cw + x] = (s / sw).toFloat()
         }
         val key = base.sortedArray()[base.size / 2].toDouble()
-        val gain = FloatArray(cw * ch) { i -> (strength * (key - base[i])).coerceIn(MIN_GAIN_EV, MAX_GAIN_EV).toFloat() }
+        val gain = FloatArray(cw * ch) { i ->
+            val d = key - base[i]
+            ((if (d > 0) lift else hold) * d).coerceIn(MIN_GAIN_EV, MAX_GAIN_EV).toFloat()
+        }
         return GainGrid(cw, ch, base, gain)
     }
 

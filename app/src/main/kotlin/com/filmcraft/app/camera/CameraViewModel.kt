@@ -54,6 +54,8 @@ import com.filmcraft.engine.raw.RawDevelop
 import com.filmcraft.engine.hdr.HdrMode
 import com.filmcraft.engine.hdr.HdrPlanner
 import com.filmcraft.engine.hdr.TileAligner
+import com.filmcraft.engine.hdr.FrameSelector
+import kotlinx.coroutines.async
 import com.filmcraft.camera.session.BurstCapture
 import com.filmcraft.recipe.BuiltInRecipes
 import com.filmcraft.recipe.HalAwb
@@ -689,9 +691,23 @@ class CameraViewModel @Inject constructor(
         return mode
     }
 
-    /** Aligns and merges a burst on the GPU; returns the finished render. */
-    private suspend fun mergeBurst(burst: BurstCapture, localTone: Double, rotation: Int, seed: Int, alsoOriginal: Boolean, lut: Lut3D, spatial: SpatialParams): StillOutput {
-        val frames = ArrayList<com.filmcraft.camera.session.YuvFrame?>(burst.frames)
+    /** Result of [mergeBurst] plus which frames were used (diagnostics). */
+    private class Merged(val out: StillOutput, val used: Int, val offered: Int, val referenceIndex: Int)
+
+    /**
+     * Aligns and merges a burst on the GPU. The sharpest of the newest frames becomes the
+     * reference and frames much blurrier than it are left out (FrameSelector); local tone mapping
+     * holds highlights and lifts shadows only as far as the recipe's shadow intent allows.
+     */
+    private suspend fun mergeBurst(
+        burst: BurstCapture, tone: HdrPlanner.ToneStrengths, rotation: Int, seed: Int, alsoOriginal: Boolean, lut: Lut3D, spatial: SpatialParams,
+    ): Merged {
+        val offered = burst.frames
+        val scores = withContext(Dispatchers.Default) {
+            kotlinx.coroutines.coroutineScope { offered.map { f -> async { FrameSelector.sharpness(f.y, f.width, f.height) } }.map { it.await() } }
+        }
+        val order = FrameSelector.order(scores)
+        val frames = ArrayList<com.filmcraft.camera.session.YuvFrame?>(order.map { offered[it] })
         val ref = frames[0]!!
         val aligner = TileAligner(BAKE_THREADS)
         val refPyr = withContext(Dispatchers.Default) { aligner.pyramid(ref.y, ref.width, ref.height) }
@@ -704,7 +720,8 @@ class CameraViewModel @Inject constructor(
                 still.mergeAdd(StillInput(f.width, f.height, f.y, f.u, f.v), field)
                 frames[i] = null // let the frame go as soon as it is on the GPU
             }
-            return still.mergeFinish(localTone, lut, spatial, rotation, mirror = false, seed = seed, alsoOriginal = alsoOriginal)
+            val out = still.mergeFinish(tone.lift, tone.hold, lut, spatial, rotation, mirror = false, seed = seed, alsoOriginal = alsoOriginal)
+            return Merged(out, order.size, offered.size, order.first())
         } catch (t: Throwable) {
             runCatching { still.mergeCancel() }
             throw t
@@ -726,14 +743,15 @@ class CameraViewModel @Inject constructor(
         val raw = shot.raw
         var rawEv: Double? = null
         var ispOut: StillOutput? = null
+        var mergeInfo: Merged? = null
         val out = if (burst != null) {
             val (b, mode) = burst
             // The stream was darkened by the plan's DR + HDR stops and the look already lifts them,
             // so the merged image uses exactly the viewfinder's look.
+            val tone = HdrPlanner.toneStrengths(mode, pair.plan.appliedDrStops, pair.recipe.tone.shadows, pair.recipe.tone.blackPoint)
             mergeBurst(
-                b, HdrPlanner.localTone(mode, pair.plan.appliedDrStops), shot.metadata.rotationDegrees, seed,
-                settings.keepOriginal || sources.enabled, pair.look.lut, pair.look.spatial,
-            )
+                b, tone, shot.metadata.rotationDegrees, seed, settings.keepOriginal || sources.enabled, pair.look.lut, pair.look.spatial,
+            ).also { mergeInfo = it }.out
         } else if (raw != null) {
             // FilmCraft development: brightness matched to the camera's own image of this frame.
             val gain = withContext(Dispatchers.Default) {
@@ -805,7 +823,8 @@ class CameraViewModel @Inject constructor(
                 rawStreamSize = (_ui.value.session as? SessionState.Active)?.streams?.raw, recipeId = recipe.id,
                 pipeline = when { burst != null -> "HDR"; raw != null -> "RAW"; else -> "ISP" }, rawExposureEv = rawEv,
                 hdr = burst?.let { (b, mode) ->
-                    "$mode: ${b.frames.size} frames from the zero-lag stream, ${pair.plan.appliedDrStops} EV darker, ISO ${b.metadata.iso}, " +
+                    "$mode: ${mergeInfo?.used ?: b.frames.size} of ${b.frames.size} frames merged (reference: ${mergeInfo?.referenceIndex?.let { if (it == 0) "newest" else "$it older, sharper" } ?: "newest"}), " +
+                        "${pair.plan.appliedDrStops} EV darker, ISO ${b.metadata.iso}, " +
                         "1/${b.metadata.exposureTimeNs?.let { (1e9 / it).roundToInt() } ?: 0} s, frames copied in ${b.acquisitionMs} ms"
                 },
                 rawFallbackReason = shot.rawUnavailableReason, ispVersion = ispUri,
