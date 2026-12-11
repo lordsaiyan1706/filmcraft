@@ -351,6 +351,14 @@ class CameraViewModel @Inject constructor(
         if (settingsLoaded && prev.rawProcessing != s.rawProcessing) {
             notify(if (s.rawProcessing) "RAW development on (beta): photos are developed from sensor data" else "RAW development off")
         }
+        // Changing lens forcing only matters (and reopens) when the current lens is affected.
+        if (settingsLoaded && prev.forceLenses != s.forceLenses && openedCameraId != null) {
+            val lens = _ui.value.activeLens
+            if (lens != null && lens.strategy == LensStrategy.LOGICAL_ZOOM && kotlin.math.abs(lens.relativeZoom - 1f) > 0.05f) {
+                openedCameraId = null
+                ensureOpen(force = true)
+            }
+        }
         val rawStreamWas = prev.rawEnabled || prev.rawProcessing
         val rawStreamNow = s.rawEnabled || s.rawProcessing
         if (rawStreamWas != rawStreamNow && openedCameraId != null) {
@@ -389,7 +397,7 @@ class CameraViewModel @Inject constructor(
 
     /** Lenses behind a logical camera other than its default (1x) sensor are forced physically. */
     private fun wantsForcedLens(lens: LensOption) =
-        lens.strategy == LensStrategy.LOGICAL_ZOOM && kotlin.math.abs(lens.relativeZoom - 1f) > 0.05f
+        _ui.value.settings.forceLenses && lens.strategy == LensStrategy.LOGICAL_ZOOM && kotlin.math.abs(lens.relativeZoom - 1f) > 0.05f
 
     /** Zoom ratio for requests: 1.0 when the sensor is forced (it already gives the lens's view). */
     private fun currentZoom(lens: LensOption): Float =

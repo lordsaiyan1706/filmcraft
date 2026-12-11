@@ -60,6 +60,13 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
         )
         Section("CAPTURE")
         Toggle("Save RAW (DNG) alongside JPEG", s.rawEnabled, enabled = ui.rawAvailable) { v -> vm.updateSettings { it.copy(rawEnabled = v) } }
+        Toggle("Force tele lenses (3×, 5×)", s.forceLenses) { v -> vm.updateSettings { it.copy(forceLenses = v) } }
+        Text(
+            "On: 3× and 5× always use their own sensors, also with RAW. Off: the camera chooses the sensor " +
+                "(it may use a crop of the 1× sensor, e.g. in low light or with RAW; a CROP badge shows when it does), " +
+                "and switching between 1×, 3× and 5× is faster.",
+            style = FcType.Caption,
+        )
         Toggle("Develop photos from RAW (beta)", s.rawProcessing, enabled = ui.rawAvailable && ui.rawDevelopmentAvailable) { v ->
             vm.updateSettings { it.copy(rawProcessing = v) }
         }

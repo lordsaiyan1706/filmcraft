@@ -25,6 +25,8 @@ data class AppSettings(
     val rawEnabled: Boolean = false,
     /** Develop photos from the RAW sensor data with FilmCraft's own pipeline (beta). */
     val rawProcessing: Boolean = false,
+    /** Bind 3x/5x (non-default sensors of a logical camera) to their own sensor. */
+    val forceLenses: Boolean = true,
     /** Multi-frame HDR: "OFF", "AUTO" or "ON". */
     val hdrMode: String = "OFF",
     val keepOriginal: Boolean = false,
@@ -51,6 +53,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
         val raw = booleanPreferencesKey("raw")
         val rawProcessing = booleanPreferencesKey("raw_processing")
         val hdr = stringPreferencesKey("hdr_mode")
+        val forceLenses = booleanPreferencesKey("force_lenses")
         val keepOriginal = booleanPreferencesKey("keep_original")
         val sourceBudget = intPreferencesKey("source_budget_mb")
         val quality = intPreferencesKey("jpeg_quality")
@@ -71,6 +74,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
             rawEnabled = p[K.raw] ?: d.rawEnabled,
             rawProcessing = p[K.rawProcessing] ?: d.rawProcessing,
             hdrMode = p[K.hdr] ?: d.hdrMode,
+            forceLenses = p[K.forceLenses] ?: d.forceLenses,
             keepOriginal = p[K.keepOriginal] ?: d.keepOriginal,
             sourceBudgetMb = p[K.sourceBudget] ?: d.sourceBudgetMb,
             jpegQuality = (p[K.quality] ?: d.jpegQuality).coerceIn(70, 100),
@@ -88,7 +92,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
                 grid = p[K.grid]?.let { runCatching { GridMode.valueOf(it) }.getOrNull() } ?: AppSettings().grid,
                 histogram = p[K.histogram] ?: true, focusPeaking = p[K.peaking] ?: false, zebra = p[K.zebra] ?: false,
                 rawEnabled = p[K.raw] ?: false, rawProcessing = p[K.rawProcessing] ?: false,
-                hdrMode = p[K.hdr] ?: AppSettings().hdrMode, keepOriginal = p[K.keepOriginal] ?: false,
+                hdrMode = p[K.hdr] ?: AppSettings().hdrMode, forceLenses = p[K.forceLenses] ?: AppSettings().forceLenses, keepOriginal = p[K.keepOriginal] ?: false,
                 sourceBudgetMb = p[K.sourceBudget] ?: AppSettings().sourceBudgetMb, jpegQuality = p[K.quality] ?: 95,
                 targetFps = p[K.fps] ?: 30, perfOverlay = p[K.perf] ?: false, lastLensKey = p[K.lens],
                 avgJpegBytes = p[K.avgJpeg] ?: StorageEstimator.DEFAULT_JPEG_BYTES,
@@ -102,6 +106,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
             p[K.raw] = n.rawEnabled
             p[K.rawProcessing] = n.rawProcessing
             p[K.hdr] = n.hdrMode
+            p[K.forceLenses] = n.forceLenses
             p[K.keepOriginal] = n.keepOriginal
             p[K.sourceBudget] = n.sourceBudgetMb
             p[K.quality] = n.jpegQuality

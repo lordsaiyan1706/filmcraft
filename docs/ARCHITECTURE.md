@@ -74,7 +74,8 @@ stream configured Samsung keeps the main sensor (3x/5x became crops). For LOGICA
 other than the default sensor, every stream is now bound to the lens's physical sensor with
 `OutputConfiguration.setPhysicalCameraId`, requests use zoom ratio 1.0, taps are mapped into the
 lens's field of view, and RAW/DNG metadata come from that sensor's own result and
-characteristics. If the HAL rejects the combination the session falls back, in order: forced lens
+characteristics (Settings → Capture → "Force tele lenses", on by default; off restores HAL-chosen
+sensors and faster 1x/3x/5x switching). If the HAL rejects the combination the session falls back, in order: forced lens
 without RAW, then zoom-ratio switching (verified per frame, CROP badge) — and the app says which.
 
 ## 3. Module structure
