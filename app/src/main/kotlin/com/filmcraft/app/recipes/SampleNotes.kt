@@ -22,6 +22,8 @@ object SampleNotes {
         val why: Map<Part, String>,
         /** Parts of the original with no equivalent in Noira, or null. */
         val leftOut: String?,
+        /** Photograph that shows this look best, as a path under assets/. */
+        val photo: String,
     )
 
     data class Step(val label: String, val value: String, val why: String)
@@ -41,6 +43,7 @@ object SampleNotes {
                 Part.EXPOSURE to "A little brighter, as the original suggests.",
             ),
             "Clarity (no equivalent in Noira).",
+            "samples/cliff_beach.jpg",
         ),
         "builtin.daily_bright" to Note(
             "Everyday Forte",
@@ -53,6 +56,7 @@ object SampleNotes {
                 Part.TEXTURE to "Fine grain and a touch of softness.",
             ),
             null,
+            "samples/coast_view.jpg",
         ),
         "builtin.summer_reel" to Note(
             "Kodak Vision3 500T Warm",
@@ -66,6 +70,7 @@ object SampleNotes {
                 Part.EXPOSURE to "Brighter, as the original suggests.",
             ),
             "Clarity, and the area-based dynamic-range setting (approximated with contrast and roll-off).",
+            "samples/river_valley.jpg",
         ),
         "builtin.daylight_neg" to Note(
             "Kodak Portra 160 v2",
@@ -79,6 +84,7 @@ object SampleNotes {
                 Part.EXPOSURE to "A little brighter, as the original suggests.",
             ),
             "Clarity, and the area-based dynamic-range setting (approximated with contrast).",
+            "samples/lake_couple.jpg",
         ),
         "builtin.desert_motel" to Note(
             "Vibrant Arizona",
@@ -92,6 +98,7 @@ object SampleNotes {
                 Part.EXPOSURE to "Brighter, as the original suggests.",
             ),
             "Clarity, and the area-based dynamic-range setting (approximated with contrast).",
+            "onboarding/01.jpg",
         ),
         "builtin.neon_hours" to Note(
             "Fortia Nights",
@@ -104,6 +111,7 @@ object SampleNotes {
                 Part.TEXTURE to "Larger grain and soft detail.",
             ),
             "Automatic dynamic range and the night area-based tone mode (approximated with DR200 and the tone curve).",
+            "onboarding/02.jpg",
         ),
     )
 

@@ -18,7 +18,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
-data class SamplePreview(val original: Bitmap? = null, val rendered: Map<String, Bitmap> = emptyMap())
+/** Per recipe id: the sample photograph and the same photograph in the recipe. */
+data class SamplePreview(val original: Map<String, Bitmap> = emptyMap(), val rendered: Map<String, Bitmap> = emptyMap())
 
 /** Renders the sample photograph in a sample recipe, for the "How it was made" sheet. */
 @HiltViewModel
@@ -30,19 +31,18 @@ class SampleRecipeViewModel @Inject constructor(private val looks: LookRenderer)
     fun prepare(r: Recipe) = viewModelScope.launch {
         lock.withLock {
             if (r.id in _state.value.rendered) return@withLock
-            val src = _state.value.original ?: withContext(Dispatchers.IO) {
-                val names = looks.bundledNames()
-                // The landscape photograph suits a wide sheet; fall back to the first bundled one.
-                (names.firstOrNull { it.startsWith(PHOTO) } ?: names.firstOrNull())?.let { runCatching { looks.decodeAsset(it, MAX_SIDE) }.getOrNull() }
+            val src = withContext(Dispatchers.IO) {
+                val path = SampleNotes.of(r.id)?.photo
+                path?.let { runCatching { looks.decodeAssetPath(it, MAX_SIDE) }.getOrNull() }
+                    ?: looks.bundledNames().firstOrNull()?.let { runCatching { looks.decodeAsset(it, MAX_SIDE) }.getOrNull() }
             } ?: return@withLock
-            _state.update { it.copy(original = src) }
+            _state.update { it.copy(original = it.original + (r.id to src)) }
             val img = runCatching { looks.render(src, r) }.onFailure { Log.w("SampleRecipe", "${r.name}: ${it.message}") }.getOrNull() ?: return@withLock
             _state.update { it.copy(rendered = it.rendered + (r.id to img)) }
         }
     }
 
     private companion object {
-        const val PHOTO = "02"
         const val MAX_SIDE = 1280
     }
 }

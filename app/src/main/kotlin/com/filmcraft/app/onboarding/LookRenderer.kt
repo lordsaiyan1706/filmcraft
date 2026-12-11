@@ -30,7 +30,10 @@ class LookRenderer @Inject constructor(
         context.assets.list(ASSET_DIR)?.filter { it.endsWith(".jpg", true) || it.endsWith(".jpeg", true) }?.sorted()
     }.getOrNull().orEmpty()
 
-    fun decodeAsset(name: String, maxSide: Int): Bitmap = decode(ImageDecoder.createSource(context.assets, "$ASSET_DIR/$name"), maxSide)
+    fun decodeAsset(name: String, maxSide: Int): Bitmap = decodeAssetPath("$ASSET_DIR/$name", maxSide)
+
+    /** Any bundled image by its path under assets/. */
+    fun decodeAssetPath(path: String, maxSide: Int): Bitmap = decode(ImageDecoder.createSource(context.assets, path), maxSide)
 
     fun decode(src: ImageDecoder.Source, maxSide: Int): Bitmap = ImageDecoder.decodeBitmap(src) { d, info, _ ->
         val s = info.size

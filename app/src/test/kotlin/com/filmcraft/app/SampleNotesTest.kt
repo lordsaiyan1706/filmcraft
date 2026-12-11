@@ -27,4 +27,12 @@ class SampleNotesTest {
             assertTrue(r.name, steps.all { it.why.isNotBlank() && it.value.isNotBlank() })
         }
     }
+
+    @Test fun everySamplePhotoIsBundled() {
+        val assets = java.io.File("src/main/assets")
+        BuiltInRecipes.SAMPLES.forEach { r ->
+            val photo = SampleNotes.of(r.id)!!.photo
+            assertTrue("${r.name}: $photo", java.io.File(assets, photo).isFile)
+        }
+    }
 }

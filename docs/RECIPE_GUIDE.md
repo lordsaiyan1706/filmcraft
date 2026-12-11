@@ -23,14 +23,31 @@ The recipe library and the camera's recipe sheet have a **User recipes** section
 recipes first, then six samples shipped with the app (`BuiltInRecipes.SAMPLES`), marked "Sample". They
 are not in the built-in categories. Choosing a sample opens **How it was made**
 (`SampleRecipeDialog`):
-* the bundled landscape photograph (`assets/onboarding/02.jpg`) rendered in the recipe (hold to see the
-  original);
+* the recipe's own photograph rendered in it (hold to see the original);
 * the community recipe it started from;
 * one step per setting group, with the value read from the recipe itself (`SampleNotes`, so it cannot
   disagree with the recipe) and the reason for it;
 * what the original uses that Noira has no equivalent for.
 
 Its buttons are "Edit a copy" (opens a copy in the editor) and "Shoot with it".
+
+### Sample photographs
+
+Each sample has the photograph that suits its look (`SampleNotes.Note.photo`). Photos are resized to
+1280 px with metadata removed.
+
+| Recipe | Photograph | Source |
+|---|---|---|
+| High Noon | `samples/cliff_beach.jpg`, cliffs over a turquoise bay | Unsplash (free licence), supplied by the project owner |
+| Daily Bright | `samples/coast_view.jpg`, coastline from a hill | Unsplash (free licence), supplied by the project owner |
+| Summer Reel | `samples/river_valley.jpg`, river valley in evening light | Unsplash (free licence), supplied by the project owner |
+| Daylight Neg | `samples/lake_couple.jpg`, couple wading in a lake | Unsplash (free licence), supplied by the project owner |
+| Desert Motel | `onboarding/01.jpg`, street café | Project owner |
+| Neon Hours | `onboarding/02.jpg`, mountain bridge at dusk | Project owner |
+
+Unsplash's licence allows use in an app without permission. Photographer credit is appreciated and
+should be added here once the photographers' names are known. It does not cover sale of the photos
+unmodified or building a competing image service.
 
 ## How the samples were made
 

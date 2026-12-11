@@ -126,10 +126,10 @@ fun SampleRecipeDialog(recipe: Recipe, onDismiss: () -> Unit, onEditCopy: () -> 
 @Composable
 private fun Compare(preview: SamplePreview, recipe: Recipe) {
     var holding by remember { mutableStateOf(false) }
-    val shown = if (holding) preview.original else preview.rendered[recipe.id]
+    val shown = if (holding) preview.original[recipe.id] else preview.rendered[recipe.id]
     Column {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(4f / 3f).heightIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(FcColors.Panel)
+            Modifier.fillMaxWidth().aspectRatio(photoAspect(preview, recipe)).heightIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(FcColors.Panel)
                 .pointerInput(Unit) { detectTapGestures(onPress = { holding = true; tryAwaitRelease(); holding = false }) }
                 .semantics { contentDescription = "Sample photograph in ${recipe.name}. Press and hold to see the original." },
         ) {
@@ -158,3 +158,7 @@ private fun PillButton(text: String, filled: Boolean, onClick: () -> Unit, modif
         contentAlignment = Alignment.Center,
     ) { Text(text, style = FcType.Body.copy(color = if (filled) FcColors.Ink else FcColors.Paper)) }
 }
+
+/** The photograph's own shape (portraits stay upright), clamped so the sheet stays usable. */
+private fun photoAspect(preview: SamplePreview, recipe: Recipe): Float =
+    (preview.original[recipe.id] ?: preview.rendered[recipe.id])?.let { it.width.toFloat() / it.height }?.coerceIn(0.8f, 1.6f) ?: (4f / 3f)
