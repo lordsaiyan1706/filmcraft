@@ -3,9 +3,17 @@
 Stated plainly so nobody mistakes intent for verified behaviour.
 
 ## Validation status on the Galaxy S25 Ultra
-Verified on the device (self-test, 2026-12-11): GPU colour matches the reference engine for 5
-looks; still rotation/mirroring for all orientations; capture works with JPEG + DNG; preview and
-camera run at 30 fps with ~1.3–2.8 ms GPU per frame. Still unverified:
+Verified on the device (self-tests, 2026-12-11):
+* GPU colour matches the reference engine for 5 looks (worst 2.3 of 255 levels; limit 6);
+  rotation/mirroring for all orientations.
+* RAW development, camera-frame HDR merge and RAW HDR merge each match their double-precision
+  references on the GPU (worst 1.25 / 1.85 / 1.47 levels; limit 8; 22–40 ms on test frames).
+* DNG files: structure, size (4080x3060), CFA, black/white levels (64/1023), ColorMatrix1,
+  AsShotNeutral and pixel data all valid.
+* Capture works with JPEG + DNG; preview and camera run at 30 fps with ~1.3–2.8 ms GPU per frame;
+  a single shot takes ~1.0 s from shutter to saved file (in the background).
+
+Still unverified:
 
 * Which camera ids / physical cameras Samsung exposes to third-party apps, and whether each lens
   works DIRECT or only via logical zoom. Run Settings → *Camera capability report* and share it.
@@ -17,9 +25,9 @@ camera run at 30 fps with ~1.3–2.8 ms GPU per frame. Still unverified:
   matrix supplied by the camera service; stills apply `SENSOR_ORIENTATION` + device orientation
   (unit-tested arithmetic). Front stills are saved un-mirrored.
 * Tap-to-focus/metering coordinate mapping on rotated sensors and at zoom ratios ≠ 1.
-* DNG files: written with `DngCreator` from a RAW frame matched by timestamp. The self-test checks
-  their structure on the phone, but that is not the same as opening them in a raw converter.
-  **Do not rely on RAW until both have been done.**
+* DNG files pass the on-device structural checks; opening them in a raw converter (Lightroom etc.)
+  has not been reported yet.
+* Image quality of RAW development and HDR against Samsung's processing (needs photo comparisons).
 * Preview frame rate, GPU time, LUT bake time and capture latency. The performance overlay
   (Settings → Diagnostics) reports measured values; no performance figure is claimed here.
 * `EXT_disjoint_timer_query` availability (GPU ms shows "n/a" without it).

@@ -88,8 +88,26 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
     private var physicalCharacteristics: CameraCharacteristics? = null
 
     /** For a forced lens, RAW data and DNG metadata must come from that sensor's own result. */
-    private fun rawResult(result: TotalCaptureResult): CaptureResult =
-        physicalId?.let { id -> runCatching { result.physicalCameraTotalResults[id] }.getOrNull() } ?: result
+    private val characteristicsCache = java.util.concurrent.ConcurrentHashMap<String, CameraCharacteristics>()
+
+    /**
+     * Result and characteristics describing the sensor that produced a RAW frame. With a forced
+     * lens that is the bound physical sensor. Otherwise, on a logical camera the HAL may have
+     * switched sensors (e.g. 3x via zoom ratio); the frame's active physical id then selects that
+     * sensor's characteristics — its CFA layout and colour calibration can differ from the logical
+     * camera's (S25 Ultra: main GBRG, ultra-wide/tele GRBG).
+     */
+    private fun rawSource(result: TotalCaptureResult): Pair<CaptureResult, CameraCharacteristics?> {
+        physicalId?.let { id ->
+            val r = runCatching { result.physicalCameraTotalResults[id] }.getOrNull() ?: result
+            return r to (physicalCharacteristics ?: characteristics)
+        }
+        val active = runCatching { result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) }.getOrNull()
+        if (active == null || spec?.module?.isLogicalMultiCamera != true) return result to characteristics
+        val ch = characteristicsCache.getOrPut(active) { runCatching { manager.getCameraCharacteristics(active) }.getOrNull() ?: return result to characteristics }
+        val r = runCatching { result.physicalCameraTotalResults[active] }.getOrNull() ?: result
+        return r to ch
+    }
 
     // Frame-rate measurement.
     private var fpsWindowStart = 0L
@@ -208,7 +226,10 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         val extracted = try {
             kotlinx.coroutines.coroutineScope {
                 picked.map { (img, m) ->
-                    async(Dispatchers.Default) { RawExtractor.extract(img, rawResult(m.result as TotalCaptureResult), ch) }
+                    async(Dispatchers.Default) {
+                        val (r, c) = rawSource(m.result as TotalCaptureResult)
+                        RawExtractor.extract(img, r, c ?: ch)
+                    }
                 }.map { it.await() }
             }
         } finally {
@@ -505,12 +526,12 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             if (rawImage != null) {
                 try {
                     if (rawData) {
-                        when (val r = withContext(Dispatchers.Default) { RawExtractor.extract(rawImage, rawResult(result), physicalCharacteristics ?: characteristics!!) }) {
+                        when (val r = withContext(Dispatchers.Default) { rawSource(result).let { (r, c) -> RawExtractor.extract(rawImage, r, c ?: characteristics!!) } }) {
                             is RawExtractor.Result.Ok -> raw = r.frame
                             is RawExtractor.Result.Unavailable -> rawNote = r.reason
                         }
                     }
-                    if (saveDng) dng = withContext(Dispatchers.IO) { writeDng(rawImage, rawResult(result), rotationDegrees) }
+                    if (saveDng) dng = withContext(Dispatchers.IO) { rawSource(result).let { (r, c) -> writeDng(rawImage, r, c, rotationDegrees) } }
                 } catch (t: Throwable) {
                     Log.e(TAG, "RAW handling failed", t)
                     rawNote = t.message ?: t.javaClass.simpleName
@@ -578,10 +599,10 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
     private fun routeYuv(img: Image) { if (zslMode == ZslMode.YUV) ring.putFrame(img.timestamp, img) else pendingImages.put(img.timestamp, img) }
     private fun routeRaw(img: Image) { if (zslMode == ZslMode.RAW) ring.putFrame(img.timestamp, img) else pendingRaw.put(img.timestamp, img) }
 
-    private fun writeDng(image: Image, result: CaptureResult, rotation: Int): ByteArray {
-        // A forced lens's RAW must be described by that sensor's characteristics (colour matrices,
-        // calibration, CFA), not the logical camera's.
-        val ch = physicalCharacteristics ?: characteristics ?: error("No characteristics")
+    private fun writeDng(image: Image, result: CaptureResult, sensor: CameraCharacteristics?, rotation: Int): ByteArray {
+        // The RAW must be described by the characteristics of the sensor that produced it (colour
+        // matrices, calibration, CFA), not necessarily the logical camera's.
+        val ch = sensor ?: physicalCharacteristics ?: characteristics ?: error("No characteristics")
         val out = ByteArrayOutputStream(image.width * image.height * 2 + 65536)
         DngCreator(ch, result).use { dng ->
             dng.setOrientation(
