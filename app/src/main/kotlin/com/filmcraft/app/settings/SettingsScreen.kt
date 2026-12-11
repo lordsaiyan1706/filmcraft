@@ -27,7 +27,7 @@ import com.filmcraft.design.FcType
 import com.filmcraft.storage.GridMode
 
 @Composable
-fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit) {
+fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit, onValidation: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val s = ui.settings
     val supports60 = ui.module?.let { com.filmcraft.camera.controls.RequestPlanner.supports60Fps(it) } ?: false
@@ -64,6 +64,7 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit)
         Section("DIAGNOSTICS")
         Toggle("Performance overlay (measured)", s.perfOverlay) { v -> vm.updateSettings { it.copy(perfOverlay = v) } }
         Text("Camera capability report", style = FcType.Body.copy(color = FcColors.Amber), modifier = Modifier.clickable(onClick = onAudit).padding(vertical = 12.dp))
+        Text("Validation self-test", style = FcType.Body.copy(color = FcColors.Amber), modifier = Modifier.clickable(onClick = onValidation).padding(vertical = 12.dp))
         Text("FilmCraft colour is an original engine. Film looks are inspired approximations and are not affiliated with any film or camera manufacturer.", style = FcType.Caption, modifier = Modifier.padding(top = 24.dp))
     }
 }

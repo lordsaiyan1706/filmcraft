@@ -32,6 +32,26 @@ statistics, recipe JSON round-trip / forward compatibility / validation, white-b
 lens classification, request planning (DR, manual exposure clamping, fps, focus), still
 geometry/rotation.
 
+## On-device self-test (Phase 3)
+Settings → Diagnostics → **Validation self-test** → RUN SELF-TEST, then SHARE for a JSON report.
+For a complete report, first (a) enable RAW and take one photo, and (b) enable the performance
+overlay and tap **MEASURE 10 s** in the viewfinder, once at 30 fps and once at 60 fps (if offered).
+
+| Check | What it measures | Pass condition |
+|---|---|---|
+| GPU | GL renderer/version, half-float render target, max texture size | half-float available (else WARN) |
+| Colour parity ×5 looks | The still shader vs. the double-precision engine on a 217-patch synthetic YUV chart (checker, RGB lattice over the whole LUT cube, grey ramp, hue sweep), patch interiors only | mean ≤ 1.0, p99 ≤ 3, max ≤ 6 (8-bit levels). A host-side model of an ideal GPU (half-float, tetrahedral, dither, rounding) reaches mean ≈ 0.55, max ≈ 3.2 for every profile |
+| Rotation & mirroring | Still output for 90/180/270 and mirrored vs. an independent CPU definition of clockwise rotation | ≤ 1% of sampled pixels differ by > 3 levels |
+| LUT bake | 65³ bake time on the phone's CPU | INFO only |
+| DNG | Re-reads the last DNG with an independent TIFF parser: DNGVersion, model, CFA IFD, size vs. RAW stream, CFA pattern, black/white levels, ColorMatrix1 (non-singular), illuminant, AsShotNeutral, strip bounds, raw pixel statistics | every structural check PASS |
+| Preview frame rate | Benchmarks recorded with MEASURE: camera and preview fps (avg/p5/min), render CPU and GPU ms, thermal status | "sustained" only if the slowest 5% of seconds reach 95% of the requested rate |
+| Capture timing | Acquisition, GPU+readback, encode+save per shot | INFO only |
+
+The GPU checks also run as instrumented tests (no camera needed):
+```bash
+./gradlew connectedDebugAndroidTest
+```
+
 ## On-device validation checklist (Phase 3)
 1. Settings → Camera capability report → Share. Keep the JSON with the bug report.
 2. Each lens button: confirm the label matches the sensor (capability notes list the mapping).

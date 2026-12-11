@@ -174,7 +174,7 @@ RequestPlan` with warnings for anything it had to change. Notable rules:
 |---|---|---|
 | 1 | Engine, recipe system, capability discovery, request planning | done, host-tested |
 | 2 | Camera2 session, GPU preview/still, export, UI, perf monitor | done, compiles; not device-validated |
-| 3 | On-device validation on S25U: capability report, preview orientation, colour/LUT parity screenshots, timing | next |
+| 3 | On-device validation: self-test (GPU colour parity, rotation, DNG structure, measured fps benchmark, capture timing), instrumented GPU tests | tooling done; awaiting a run on the S25U |
 | 4 | RAW-domain pipeline: demosaic + colour matrix from RAW_SENSOR into the engine's scene-linear input mode (already supported by `InputEncoding.SCENE_LINEAR`); Display P3 output | |
 | 5 | Recipe editor UI, Room-backed user recipe library, import/export UI (codec already done) | |
 | 6 | Multi-frame: burst align/merge for noise and HDR where reliable | |

@@ -34,6 +34,7 @@ import com.filmcraft.app.audit.AuditScreen
 import com.filmcraft.app.camera.CameraScreen
 import com.filmcraft.app.camera.CameraViewModel
 import com.filmcraft.app.settings.SettingsScreen
+import com.filmcraft.app.validation.ValidationScreen
 import com.filmcraft.design.FcColors
 import com.filmcraft.design.FcType
 import com.filmcraft.design.FilmCraftTheme
@@ -77,7 +78,10 @@ private fun App() {
     }
     NavHost(nav, startDestination = "camera") {
         composable("camera") { CameraScreen(cameraVm, onOpenSettings = { nav.navigate("settings") }) }
-        composable("settings") { SettingsScreen(cameraVm, onBack = { nav.popBackStack() }, onAudit = { nav.navigate("audit") }) }
+        composable("settings") {
+            SettingsScreen(cameraVm, onBack = { nav.popBackStack() }, onAudit = { nav.navigate("audit") }, onValidation = { nav.navigate("validation") })
+        }
+        composable("validation") { ValidationScreen(hiltViewModel(), onBack = { nav.popBackStack() }) }
         composable("audit") { AuditScreen(hiltViewModel(), onBack = { nav.popBackStack() }) }
     }
 }

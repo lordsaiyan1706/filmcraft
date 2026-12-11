@@ -2,6 +2,7 @@ package com.filmcraft.app.camera
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -17,6 +18,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import com.filmcraft.camera.perf.PerfSnapshot
+import com.filmcraft.camera.perf.BenchmarkResult
 import com.filmcraft.design.FcColors
 import com.filmcraft.design.FcType
 import com.filmcraft.gpu.Histogram
@@ -90,7 +92,13 @@ fun HistogramView(h: Histogram, modifier: Modifier = Modifier) {
 
 /** Measured numbers only. Values that cannot be measured on this device are shown as "n/a". */
 @Composable
-fun PerfOverlay(p: PerfSnapshot, modifier: Modifier = Modifier) {
+fun PerfOverlay(
+    p: PerfSnapshot,
+    modifier: Modifier = Modifier,
+    benchmarkRemaining: Int = 0,
+    lastBenchmark: BenchmarkResult? = null,
+    onMeasure: (() -> Unit)? = null,
+) {
     Column(modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp)).padding(8.dp)) {
         val s = FcType.ReadoutSmall
         Text("camera ${"%.1f".format(p.cameraFps)} fps  preview ${"%.1f".format(p.previewFps)} fps", style = s)
@@ -101,5 +109,19 @@ fun PerfOverlay(p: PerfSnapshot, modifier: Modifier = Modifier) {
         }
         if (p.capturesMeasured > 0) Text("avg capture ${"%.0f".format(p.avgCaptureTotalMs)} ms over ${p.capturesMeasured}", style = s)
         Text("heap java ${"%.0f".format(p.javaHeapMb)} MB native ${"%.0f".format(p.nativeHeapMb)} MB", style = s)
+        lastBenchmark?.let { b ->
+            Text(
+                "${b.label}: preview avg ${"%.1f".format(b.previewFpsAvg)} / p5 ${"%.1f".format(b.previewFpsP5)} fps " +
+                    if (b.sustained) "(sustained)" else "(NOT sustained)",
+                style = s.copy(color = if (b.sustained) FcColors.Ok else FcColors.Signal),
+            )
+        }
+        if (onMeasure != null) {
+            Text(
+                if (benchmarkRemaining > 0) "MEASURING… ${benchmarkRemaining}s" else "MEASURE 10 s",
+                style = FcType.Label.copy(color = FcColors.Amber),
+                modifier = Modifier.padding(top = 4.dp).clickable(enabled = benchmarkRemaining == 0, onClick = onMeasure),
+            )
+        }
     }
 }

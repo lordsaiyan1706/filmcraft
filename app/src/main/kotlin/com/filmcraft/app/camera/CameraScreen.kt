@@ -185,7 +185,14 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderInf
                 FocusReticle(focus.point!!.x, focus.point!!.y, vf.live.afState, Modifier.fillMaxSize())
             }
             if (ui.settings.histogram) vf.histogram?.let { HistogramView(it, Modifier.align(Alignment.TopEnd).padding(8.dp)) }
-            if (ui.settings.perfOverlay) PerfOverlay(vf.perf, Modifier.align(Alignment.TopStart).padding(8.dp))
+            if (ui.settings.perfOverlay) {
+                val remaining by vm.benchmarkRemaining.collectAsStateWithLifecycle()
+                val results by vm.benchmarks.collectAsStateWithLifecycle()
+                PerfOverlay(
+                    vf.perf, Modifier.align(Alignment.TopStart).padding(8.dp),
+                    benchmarkRemaining = remaining, lastBenchmark = results.lastOrNull(), onMeasure = { vm.startBenchmark() },
+                )
+            }
             StatusBadges(ui, vf, Modifier.align(Alignment.BottomStart).padding(8.dp))
             when (val s = ui.session) {
                 is SessionState.Error -> Text(s.message, style = FcType.Body, modifier = Modifier.align(Alignment.Center).padding(24.dp))

@@ -142,6 +142,25 @@ class StillRenderer {
         return bmp to readMs
     }
 
+    /** GL driver facts that matter for still rendering (for the validation report). */
+    suspend fun glInfo(): Map<String, String> = suspendCancellableCoroutine { cont ->
+        handler.post {
+            try {
+                ensureGl()
+                cont.resume(
+                    mapOf(
+                        "renderer" to (GLES30.glGetString(GLES30.GL_RENDERER) ?: "?"),
+                        "version" to (GLES30.glGetString(GLES30.GL_VERSION) ?: "?"),
+                        "halfFloatTarget" to halfFloatTarget.toString(),
+                        "maxTextureSize" to maxTexture.toString(),
+                    ),
+                )
+            } catch (t: Throwable) {
+                cont.resumeWithException(t)
+            }
+        }
+    }
+
     private fun bindTex(unit: Int, tex: Int) {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)

@@ -28,6 +28,9 @@ import com.filmcraft.camera.controls.RequestPlan
 import com.filmcraft.camera.controls.RequestPlanner
 import com.filmcraft.camera.perf.CaptureTiming
 import com.filmcraft.camera.perf.PerformanceMonitor
+import com.filmcraft.app.validation.CaptureLog
+import com.filmcraft.app.validation.CaptureRecord
+import com.filmcraft.camera.perf.BenchmarkResult
 import com.filmcraft.camera.session.Camera2Session
 import com.filmcraft.camera.session.CapturedStill
 import com.filmcraft.camera.session.SessionSpec
@@ -90,10 +93,14 @@ class CameraViewModel @Inject constructor(
     private val settingsRepo: SettingsRepository,
     private val storage: StorageEstimator,
     private val perf: PerformanceMonitor,
+    private val captureLog: CaptureLog,
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(CameraUiState())
     val ui: StateFlow<CameraUiState> = _ui.asStateFlow()
+
+    val benchmarkRemaining: StateFlow<Int> = perf.benchmarkRemaining
+    val benchmarks: StateFlow<List<BenchmarkResult>> = perf.benchmarks
 
     val viewfinder: StateFlow<ViewfinderInfo> = combine(session.live, preview.histogram, perf.snapshot) { live, hist, p ->
         ViewfinderInfo(live, hist, p)
@@ -413,7 +420,8 @@ class CameraViewModel @Inject constructor(
         if (st.capturing || st.processing >= MAX_PENDING) return
         _ui.update { it.copy(capturing = true) }
         val t0 = SystemClock.elapsedRealtime()
-        val rotation = stillRotation(module.sensorOrientation, deviceOrientation, module.facing)
+        val orientation = deviceOrientation
+        val rotation = stillRotation(module.sensorOrientation, orientation, module.facing)
         val wantRaw = st.settings.rawEnabled && st.rawAvailable
         viewModelScope.launch {
             val shot = try {
@@ -426,7 +434,7 @@ class CameraViewModel @Inject constructor(
             _ui.update { it.copy(capturing = false, processing = it.processing + 1) }
             launch(Dispatchers.Default) {
                 try {
-                    processing.withPermit { process(shot, pair, st.settings, t0) }
+                    processing.withPermit { process(shot, pair, st.settings, t0, orientation) }
                 } catch (t: Throwable) {
                     Log.e(TAG, "processing failed", t)
                     _ui.update { it.copy(message = "Saving failed: ${t.message}") }
@@ -437,7 +445,7 @@ class CameraViewModel @Inject constructor(
         }
     }
 
-    private suspend fun process(shot: CapturedStill, pair: Applied, settings: AppSettings, t0: Long) {
+    private suspend fun process(shot: CapturedStill, pair: Applied, settings: AppSettings, t0: Long, orientationAtCapture: Int) {
         val f = shot.yuv
         val out = still.render(
             StillInput(f.width, f.height, f.y, f.u, f.v), pair.look.lut, pair.look.spatial,
@@ -455,8 +463,8 @@ class CameraViewModel @Inject constructor(
         val base = PhotoExporter.baseName(m.wallTimeMs)
         val saveStart = SystemClock.elapsedRealtime()
         val saved = exporter.saveJpeg(out.processed, settings.jpegQuality, exportMeta, base)
-        out.original?.let { exporter.saveJpeg(it, settings.jpegQuality, exportMeta, base, "_original") }
-        shot.dng?.let { exporter.saveDng(it, base, m.wallTimeMs) }
+        val originalUri = out.original?.let { exporter.saveJpeg(it, settings.jpegQuality, exportMeta, base, "_original").uri }
+        val dngUri = shot.dng?.let { exporter.saveDng(it, base, m.wallTimeMs) }
         val saveMs = SystemClock.elapsedRealtime() - saveStart
         val w = out.processed.width; val h = out.processed.height
         out.processed.recycle(); out.original?.recycle()
@@ -466,12 +474,29 @@ class CameraViewModel @Inject constructor(
                 totalMs = SystemClock.elapsedRealtime() - t0, width = w, height = h,
             ),
         )
+        captureLog.add(
+            CaptureRecord(
+                wallTimeMs = m.wallTimeMs, lensLabel = m.lensLabel, cameraId = m.cameraId, physicalId = m.physicalId,
+                rotationDegrees = m.rotationDegrees, deviceOrientation = orientationAtCapture, outputWidth = w, outputHeight = h,
+                jpeg = saved.uri, original = originalUri, dng = dngUri,
+                rawStreamSize = (_ui.value.session as? SessionState.Active)?.streams?.raw, recipeId = recipe.id,
+            ),
+        )
         val avg = (settings.avgJpegBytes * 0.8 + saved.bytes * 0.2).toLong()
         settingsRepo.update { it.copy(avgJpegBytes = avg) }
         _ui.update { it.copy(lastPhotoUri = saved.uri) }
     }
 
     fun lastPhoto(): Uri? = _ui.value.lastPhotoUri
+
+    /** Measures the live preview for [seconds] at the current settings (see BenchmarkResult). */
+    fun startBenchmark(seconds: Int = 10) {
+        val st = _ui.value
+        val requested = st.plan?.fpsRange?.upper ?: st.controls.targetFps
+        val label = "${st.activeLens?.label ?: "?"}x ${requested}fps ${st.recipe?.name ?: ""}" +
+            (if (st.settings.focusPeaking || st.settings.zebra) " +overlays" else "")
+        perf.startBenchmark(label, requested, seconds)
+    }
 
     // ---------------------------------------------------------------- performance / thermal
 
@@ -482,6 +507,7 @@ class CameraViewModel @Inject constructor(
             perf.onRender(s.fps, s.cpuMs, s.gpuMs)
             perf.onCameraFps(session.live.value.cameraFps)
             perf.sampleMemory()
+            perf.tick()
         }
     }
 

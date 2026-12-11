@@ -43,6 +43,40 @@ class PerformanceMonitor @Inject constructor() {
     val snapshot: StateFlow<PerfSnapshot> = _snapshot.asStateFlow()
     private val history = ArrayDeque<CaptureTiming>()
 
+    private val _benchmarks = MutableStateFlow<List<BenchmarkResult>>(emptyList())
+    /** Completed benchmarks this session, newest last. */
+    val benchmarks: StateFlow<List<BenchmarkResult>> = _benchmarks.asStateFlow()
+    private val _benchmarkRemaining = MutableStateFlow(0)
+    /** Seconds left in the running benchmark, 0 when idle. */
+    val benchmarkRemaining: StateFlow<Int> = _benchmarkRemaining.asStateFlow()
+    private var benchLabel = ""
+    private var benchFps = 30
+    private var benchTarget = 0
+    private val benchSamples = ArrayList<PerfSample>()
+
+    /** Starts a measurement of [seconds] (+ warm-up) one-second samples, fed by [tick]. */
+    @Synchronized
+    fun startBenchmark(label: String, requestedFps: Int, seconds: Int = 10) {
+        benchLabel = label; benchFps = requestedFps
+        benchTarget = seconds + BenchmarkResult.WARMUP
+        benchSamples.clear()
+        _benchmarkRemaining.value = benchTarget
+    }
+
+    /** Called once per second after the counters were updated. */
+    @Synchronized
+    fun tick() {
+        if (benchTarget == 0) return
+        val s = _snapshot.value
+        benchSamples += PerfSample(s.cameraFps, s.previewFps, s.renderCpuMs, s.gpuMs, s.thermalStatus)
+        _benchmarkRemaining.value = benchTarget - benchSamples.size
+        if (benchSamples.size >= benchTarget) {
+            BenchmarkResult.summarize(benchLabel, benchFps, benchSamples)?.let { r -> _benchmarks.update { (it + r).takeLast(20) } }
+            benchTarget = 0
+            _benchmarkRemaining.value = 0
+        }
+    }
+
     fun onCameraFps(fps: Float) = _snapshot.update { it.copy(cameraFps = fps) }
     fun onRender(fps: Float, cpuMs: Float, gpuMs: Float?) = _snapshot.update { it.copy(previewFps = fps, renderCpuMs = cpuMs, gpuMs = gpuMs) }
     fun onLutBake(ms: Long) = _snapshot.update { it.copy(lutBakeMs = ms) }

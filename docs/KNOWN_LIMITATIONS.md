@@ -4,7 +4,9 @@ Stated plainly so nobody mistakes intent for verified behaviour.
 
 ## Not yet validated on a device
 All code was built and unit-tested on a host machine. **No part of the app has run on a Galaxy
-S25 Ultra yet.** In particular, unverified:
+S25 Ultra yet.** The in-app self-test (Settings → Diagnostics) and `connectedDebugAndroidTest`
+exist to close this gap but have not been run on a device either (no emulator or phone was
+available while building). In particular, unverified:
 
 * Which camera ids / physical cameras Samsung exposes to third-party apps, and whether each lens
   works DIRECT or only via logical zoom. Run Settings → *Camera capability report* and share it.
@@ -12,8 +14,9 @@ S25 Ultra yet.** In particular, unverified:
   matrix supplied by the camera service; stills apply `SENSOR_ORIENTATION` + device orientation
   (unit-tested arithmetic). Front stills are saved un-mirrored.
 * Tap-to-focus/metering coordinate mapping on rotated sensors and at zoom ratios ≠ 1.
-* DNG files: written with `DngCreator` from a RAW frame matched by timestamp, but not yet opened
-  in a raw converter. **Do not rely on RAW until verified.**
+* DNG files: written with `DngCreator` from a RAW frame matched by timestamp. The self-test checks
+  their structure on the phone, but that is not the same as opening them in a raw converter.
+  **Do not rely on RAW until both have been done.**
 * Preview frame rate, GPU time, LUT bake time and capture latency. The performance overlay
   (Settings → Diagnostics) reports measured values; no performance figure is claimed here.
 * `EXT_disjoint_timer_query` availability (GPU ms shows "n/a" without it).
