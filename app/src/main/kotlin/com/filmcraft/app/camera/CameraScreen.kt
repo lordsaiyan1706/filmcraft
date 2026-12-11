@@ -149,9 +149,15 @@ private fun TopInfoBar(ui: CameraUiState, vf: ViewfinderInfo, onRecipe: () -> Un
 
 @Composable
 private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderInfo) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // Fit the preview inside the space left by the bars: full width when it fits, otherwise full
+    // height (never overflow, which would cover the top bar and hide part of the frame).
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val aspect = ui.previewAspect.coerceIn(0.3f, 3f)
+        val fitsWidth = maxWidth / aspect <= maxHeight
+        val vfWidth = if (fitsWidth) maxWidth else maxHeight * aspect
+        val vfHeight = if (fitsWidth) maxWidth / aspect else maxHeight
         Box(
-            Modifier.fillMaxWidth().aspectRatio(ui.previewAspect.coerceIn(0.3f, 3f))
+            Modifier.size(vfWidth, vfHeight)
                 .background(Color.Black)
                 .pointerInput(Unit) {
                     detectTapGestures(
@@ -193,7 +199,11 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderInf
                     benchmarkRemaining = remaining, lastBenchmark = results.lastOrNull(), onMeasure = { vm.startBenchmark() },
                 )
             }
-            StatusBadges(ui, vf, Modifier.align(Alignment.BottomStart).padding(8.dp))
+            if (ui.manualParam != null && ui.module != null) {
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.55f))) { ManualDial(vm, ui) }
+            } else {
+                StatusBadges(ui, vf, Modifier.align(Alignment.BottomStart).padding(8.dp))
+            }
             when (val s = ui.session) {
                 is SessionState.Error -> Text(s.message, style = FcType.Body, modifier = Modifier.align(Alignment.Center).padding(24.dp))
                 is SessionState.Opening, SessionState.Closed -> if (!ui.lookReady) Text("…", style = FcType.Readout, modifier = Modifier.align(Alignment.Center))
@@ -244,7 +254,6 @@ private fun ControlDeck(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderIn
                 highlight = ui.manualParam == ManualParam.FOCUS,
                 onClick = if (module?.supportsManualFocus == true) ({ vm.selectManualParam(ManualParam.FOCUS) }) else null)
         }
-        if (module != null) ManualDial(vm, ui)
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -277,7 +286,6 @@ private fun ControlDeck(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderIn
                 contentAlignment = Alignment.Center,
             ) { Text(if (ui.hasFront) "⇄" else "", style = FcType.Readout) }
         }
-        Text("FILM: ${ui.recipe?.name ?: "—"}", style = FcType.Label, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp).clickable(onClick = onRecipe))
     }
 }
 

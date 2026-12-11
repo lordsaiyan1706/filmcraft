@@ -107,6 +107,7 @@ class CameraViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ViewfinderInfo())
 
     private var resumed = false
+    private var settingsLoaded = false
     private var surfaceReady = false
     private var permissionGranted = false
     private var openedCameraId: String? = null
@@ -275,6 +276,10 @@ class CameraViewModel @Inject constructor(
         preview.setOverlays(OverlayOptions(focusPeaking = s.focusPeaking, zebra = s.zebra))
         preview.setAnalysisEnabled(s.histogram)
         refresh()
+        if (settingsLoaded && prev.rawEnabled != s.rawEnabled) {
+            notify(if (s.rawEnabled) "RAW on: each photo also saves a .dng file (preview looks the same)" else "RAW off: JPEG only")
+        }
+        settingsLoaded = true
         if (prev.rawEnabled != s.rawEnabled && openedCameraId != null) {
             openedCameraId = null
             ensureOpen(force = true)
@@ -410,6 +415,18 @@ class CameraViewModel @Inject constructor(
 
     fun clearMessage() = _ui.update { it.copy(message = null) }
 
+    private var messageJob: Job? = null
+
+    /** Short-lived confirmation in the viewfinder (errors use `message` directly and stay). */
+    private fun notify(text: String, ms: Long = 3000) {
+        _ui.update { it.copy(message = text) }
+        messageJob?.cancel()
+        messageJob = viewModelScope.launch {
+            delay(ms)
+            _ui.update { if (it.message == text) it.copy(message = null) else it }
+        }
+    }
+
     // ---------------------------------------------------------------- capture
 
     fun capture() {
@@ -485,6 +502,13 @@ class CameraViewModel @Inject constructor(
         val avg = (settings.avgJpegBytes * 0.8 + saved.bytes * 0.2).toLong()
         settingsRepo.update { it.copy(avgJpegBytes = avg) }
         _ui.update { it.copy(lastPhotoUri = saved.uri) }
+        notify(
+            when {
+                dngUri != null -> "Saved JPEG + DNG"
+                settings.rawEnabled && _ui.value.rawAvailable -> "Saved JPEG — RAW was requested but no RAW frame arrived"
+                else -> "Saved JPEG"
+            },
+        )
     }
 
     fun lastPhoto(): Uri? = _ui.value.lastPhotoUri
