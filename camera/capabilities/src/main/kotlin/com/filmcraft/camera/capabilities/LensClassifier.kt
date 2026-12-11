@@ -30,6 +30,12 @@ data class LensOption(
     val strategy: LensStrategy,
     /** CONTROL_ZOOM_RATIO to request when [strategy] is LOGICAL_ZOOM (else 1.0). */
     val zoomRatio: Float = 1f,
+    /**
+     * Larger zoom ratios to try, in order, if the HAL does not switch to [sensorId] at
+     * [zoomRatio]. Vendors often switch sensors at the nominal marketing ratio (e.g. 3.0) rather
+     * than the optical one computed from focal lengths (e.g. 2.74).
+     */
+    val fallbackZoomRatios: List<Float> = emptyList(),
 )
 
 /**
@@ -70,10 +76,13 @@ object LensClassifier {
             }
             when {
                 direct -> LensOption(key(facing, rel), facing, label(rel), rel, s.equivalentFocalMm, s.id, s.id, LensStrategy.DIRECT)
-                logical != null -> LensOption(
-                    key(facing, rel), facing, label(rel), rel, s.equivalentFocalMm, s.id, logical.id,
-                    LensStrategy.LOGICAL_ZOOM, zoomRatio = logicalZoomFor(rel, logical, byId, mainEq),
-                )
+                logical != null -> {
+                    val zoom = logicalZoomFor(rel, logical, byId, mainEq)
+                    LensOption(
+                        key(facing, rel), facing, label(rel), rel, s.equivalentFocalMm, s.id, logical.id,
+                        LensStrategy.LOGICAL_ZOOM, zoomRatio = zoom, fallbackZoomRatios = fallbackRatios(rel, zoom, logical),
+                    )
+                }
                 else -> null
             }
         }
@@ -93,6 +102,14 @@ object LensClassifier {
         val ratio = rel * mainEq / logicalEq
         val range = logical.zoomRatioRange ?: return ratio
         return ratio.coerceIn(range.lower, range.upper)
+    }
+
+    /** Nominal ratio (the label's number) when it is meaningfully above the optical one. */
+    private fun fallbackRatios(rel: Float, zoom: Float, logical: CameraModule): List<Float> {
+        if (rel < 1.5f) return emptyList()
+        val nominal = rel.roundToInt().toFloat()
+        val upper = logical.zoomRatioRange?.upper ?: return emptyList()
+        return listOf(nominal).filter { it > zoom + 0.05f && it <= upper }
     }
 
     fun label(rel: Float): String = when {

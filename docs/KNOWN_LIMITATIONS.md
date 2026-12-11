@@ -2,14 +2,14 @@
 
 Stated plainly so nobody mistakes intent for verified behaviour.
 
-## Not yet validated on a device
-All code was built and unit-tested on a host machine. **No part of the app has run on a Galaxy
-S25 Ultra yet.** The in-app self-test (Settings → Diagnostics) and `connectedDebugAndroidTest`
-exist to close this gap but have not been run on a device either (no emulator or phone was
-available while building). In particular, unverified:
+## Validation status on the Galaxy S25 Ultra
+Verified on the device (self-test, 2026-12-11): GPU colour matches the reference engine for 5
+looks; still rotation/mirroring for all orientations; capture works with JPEG + DNG; preview and
+camera run at 30 fps with ~1.3–2.8 ms GPU per frame. Still unverified:
 
 * Which camera ids / physical cameras Samsung exposes to third-party apps, and whether each lens
   works DIRECT or only via logical zoom. Run Settings → *Camera capability report* and share it.
+* Whether the 3x/5x buttons get the tele sensors (the app now checks and shows a CROP badge if not).
 * Preview orientation and front-camera mirroring. The preview uses the SurfaceTexture transform
   matrix supplied by the camera service; stills apply `SENSOR_ORIENTATION` + device orientation
   (unit-tested arithmetic). Front stills are saved un-mirrored.
@@ -34,7 +34,7 @@ available while building). In particular, unverified:
   not shown in the UI).
 * No multi-frame noise reduction or HDR merge; single frame with ISP HIGH_QUALITY NR.
 * Still processing holds the full frame in RGBA16F on the GPU (≈ 8 bytes/pixel; ~100 MB at
-  12 MP). The 200 MP mode is not used; it would need tiled processing.
+  12 MP). The S25 Ultra does not expose its 200 MP mode to third-party apps; 12 MP is the max.
 * LUT interpolation error vs. the direct engine is bounded by tests (max < 0.02 of full scale
   at extreme saturated blues; mean ≈ 0.0002).
 

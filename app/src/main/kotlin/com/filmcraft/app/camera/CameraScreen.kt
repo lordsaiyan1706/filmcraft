@@ -57,6 +57,7 @@ import com.filmcraft.camera.controls.ExposureScales
 import com.filmcraft.camera.controls.FlashMode
 import com.filmcraft.camera.controls.FocusMode
 import com.filmcraft.camera.session.SessionState
+import com.filmcraft.camera.session.LensCheck
 import com.filmcraft.design.FcChip
 import com.filmcraft.design.FcColors
 import com.filmcraft.design.FcType
@@ -221,6 +222,11 @@ private fun StatusBadges(ui: CameraUiState, vf: ViewfinderInfo, modifier: Modifi
         if (ui.processing > 0) add("SAVING ${ui.processing}")
         if (vf.live.flashRequired && ui.controls.flash == FlashMode.OFF) add("LOW LIGHT")
         if (ui.wbPlan?.approximate == true) add("WB≈")
+        when (val lc = ui.lensCheck) {
+            is LensCheck.Substituted -> add("${ui.activeLens?.label}× = CROP OF ${ui.lenses.firstOrNull { it.sensorId == lc.activeSensorId }?.label ?: "?"}× SENSOR")
+            LensCheck.Checking -> add("LENS…")
+            else -> Unit
+        }
         addAll(ui.warnings.take(2))
     }
     Column(modifier) {

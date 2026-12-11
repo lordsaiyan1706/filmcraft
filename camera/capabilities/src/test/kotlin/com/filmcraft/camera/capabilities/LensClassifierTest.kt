@@ -37,6 +37,13 @@ class LensClassifierTest {
         assertTrue(opts.all { it.strategy == LensStrategy.LOGICAL_ZOOM && it.openCameraId == "0" })
         assertEquals(1f, opts[1].zoomRatio, 0.01f)
         assertEquals(opts[3].relativeZoom, opts[3].zoomRatio, 0.01f)
+        // Tele options also offer the nominal ratio as a fallback when it is above the optical one.
+        opts.filter { it.relativeZoom > 1.5f }.forEach { o ->
+            val nominal = o.label.toFloat()
+            if (nominal > o.zoomRatio + 0.05f) assertEquals(listOf(nominal), o.fallbackZoomRatios)
+            else assertTrue(o.fallbackZoomRatios.isEmpty())
+        }
+        assertTrue(opts[0].fallbackZoomRatios.isEmpty() && opts[1].fallbackZoomRatios.isEmpty())
     }
 
     @Test fun openablePhysicalSensorsAreOpenedDirectly() {

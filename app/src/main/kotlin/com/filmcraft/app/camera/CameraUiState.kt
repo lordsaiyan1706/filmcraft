@@ -9,6 +9,7 @@ import com.filmcraft.camera.controls.RequestPlan
 import com.filmcraft.camera.perf.PerfSnapshot
 import com.filmcraft.camera.session.LiveMetadata
 import com.filmcraft.camera.session.SessionState
+import com.filmcraft.camera.session.LensCheck
 import com.filmcraft.gpu.Histogram
 import com.filmcraft.recipe.Recipe
 import com.filmcraft.recipe.WbPlan
@@ -37,6 +38,7 @@ data class CameraUiState(
     val hasFront: Boolean = false,
     val rawAvailable: Boolean = false,
     val previewAspect: Float = 3f / 4f,
+    val lensCheck: LensCheck = LensCheck.Direct,
 ) {
     val warnings: List<String> get() = plan?.warnings.orEmpty()
 }

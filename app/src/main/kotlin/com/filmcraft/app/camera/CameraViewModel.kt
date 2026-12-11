@@ -35,6 +35,8 @@ import com.filmcraft.camera.session.Camera2Session
 import com.filmcraft.camera.session.CapturedStill
 import com.filmcraft.camera.session.SessionSpec
 import com.filmcraft.camera.session.SessionState
+import com.filmcraft.camera.session.LensCheck
+import com.filmcraft.camera.session.LensVerifier
 import com.filmcraft.engine.film.FilmProfiles
 import com.filmcraft.engine.lut.Lut3D
 import com.filmcraft.engine.lut.LutBaker
@@ -106,6 +108,7 @@ class CameraViewModel @Inject constructor(
         ViewfinderInfo(live, hist, p)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ViewfinderInfo())
 
+    private var lensVerifier: LensVerifier? = null
     private var resumed = false
     private var settingsLoaded = false
     private var surfaceReady = false
@@ -128,6 +131,15 @@ class CameraViewModel @Inject constructor(
         }
         viewModelScope.launch { loadLenses() }
         viewModelScope.launch { samplePerformance() }
+        viewModelScope.launch {
+            session.live.collect { live ->
+                val v = lensVerifier ?: return@collect
+                if (_ui.value.session !is SessionState.Active) return@collect
+                val d = v.onResult(live.activePhysicalId, SystemClock.elapsedRealtime())
+                if (d.check != _ui.value.lensCheck) _ui.update { it.copy(lensCheck = d.check) }
+                if (d.zoomChanged) refresh()
+            }
+        }
         registerThermal()
     }
 
@@ -184,6 +196,7 @@ class CameraViewModel @Inject constructor(
         val sameDevice = lens.openCameraId == openedCameraId && lens.strategy == LensStrategy.LOGICAL_ZOOM &&
             _ui.value.activeLens?.strategy == LensStrategy.LOGICAL_ZOOM && _ui.value.session is SessionState.Active
         _ui.update { it.copy(activeLens = lens, controls = it.controls.copy(focus = FocusMode.Continuous)) }
+        startLensCheck(lens)
         viewModelScope.launch { settingsRepo.update { it.copy(lastLensKey = lens.key) } }
         if (sameDevice) {
             // Logical camera: only the zoom ratio changes, the session stays up.
@@ -239,6 +252,7 @@ class CameraViewModel @Inject constructor(
         refresh(applyNow = true)
         val streams = session.open(SessionSpec(lens, module, surface, previewSize, yuv, raw))
         openedCameraId = lens.openCameraId
+        if (lensVerifier?.lensKey != lens.key) startLensCheck(lens)
         if (streams.notes.isNotEmpty()) _ui.update { it.copy(message = streams.notes.joinToString()) }
         refresh()
     }
@@ -311,6 +325,14 @@ class CameraViewModel @Inject constructor(
      * (recipe, applied DR or engine-side WB), re-bakes the LUT. Plan and LUT are applied together
      * so the preview never shows a DR exposure shift without its matching compensation.
      */
+    private fun currentZoom(lens: LensOption): Float =
+        lensVerifier?.takeIf { it.lensKey == lens.key }?.zoomRatio ?: lens.zoomRatio
+
+    private fun startLensCheck(lens: LensOption?) {
+        lensVerifier = lens?.let { LensVerifier(it, SystemClock.elapsedRealtime()) }
+        _ui.update { it.copy(lensCheck = if (lens?.strategy == LensStrategy.LOGICAL_ZOOM) LensCheck.Checking else LensCheck.Direct) }
+    }
+
     private fun refresh(applyNow: Boolean = false) {
         val st = _ui.value
         val module = st.module ?: return
@@ -319,11 +341,11 @@ class CameraViewModel @Inject constructor(
         val wb = WhiteBalancePlanner.plan(recipe.whiteBalance, wbSupport(module))
         val mapper = module.activeArray?.let {
             MeteringMapper(it, module.sensorOrientation, mirrored = module.facing == Facing.FRONT,
-                zoomRatio = if (lens.strategy == LensStrategy.LOGICAL_ZOOM) lens.zoomRatio else 1f)
+                zoomRatio = if (lens.strategy == LensStrategy.LOGICAL_ZOOM) currentZoom(lens) else 1f)
         }
         val plan = RequestPlanner.plan(
             module, st.controls, RecipeCaptureInputs(recipe.dynamicRange, recipe.exposureBias, wb), mapper,
-            zoomRatio = if (lens.strategy == LensStrategy.LOGICAL_ZOOM) lens.zoomRatio else null,
+            zoomRatio = if (lens.strategy == LensStrategy.LOGICAL_ZOOM) currentZoom(lens) else null,
         )
         _ui.update { it.copy(plan = plan, wbPlan = wb) }
         val key = LookKey(recipe, plan.appliedDrStops, wb.engineCorrection)
@@ -495,7 +517,7 @@ class CameraViewModel @Inject constructor(
             CaptureRecord(
                 wallTimeMs = m.wallTimeMs, lensLabel = m.lensLabel, cameraId = m.cameraId, physicalId = m.physicalId,
                 rotationDegrees = m.rotationDegrees, deviceOrientation = orientationAtCapture, outputWidth = w, outputHeight = h,
-                jpeg = saved.uri, original = originalUri, dng = dngUri,
+                jpeg = saved.uri, original = originalUri, dng = dngUri, dngName = dngUri?.let { "$base.dng" },
                 rawStreamSize = (_ui.value.session as? SessionState.Active)?.streams?.raw, recipeId = recipe.id,
             ),
         )

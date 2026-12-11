@@ -22,6 +22,8 @@ data class CaptureRecord(
     val jpeg: Uri,
     val original: Uri?,
     val dng: Uri?,
+    /** File name the DNG was saved under (for finding it again if the MediaStore id changes). */
+    val dngName: String? = null,
     val rawStreamSize: SizeI?,
     val recipeId: String,
 )

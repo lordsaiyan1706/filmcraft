@@ -24,6 +24,27 @@ S25 Ultra camera hardware (public specifications):
 
 SoC: Snapdragon 8 Elite (Adreno GPU, OpenGL ES 3.2, Vulkan 1.3).
 
+### Measured on a Galaxy S25 Ultra (SM-S938B, Android 17, capability report of 2026-12-11)
+
+* Camera ids: `0` back **logical** (physical `2`, `5`, `6`, `7`; zoom ratio 0.6–10), `1` front
+  (12 MP), `2` back ultra-wide (also openable directly), `3` second front mode.
+* Physical sensors: `5` main 6.3 mm f/1.7, `6` 3x tele 7.9 mm f/2.4 (4000×3000), `7` 5x tele
+  18.6 mm f/3.4, `2` ultra-wide 2.2 mm f/1.9. Only `2` is openable on its own.
+* Max output 4080×3060 (12 MP) YUV/JPEG/RAW; **no 200 MP mode for third-party apps**
+  (`ULTRA_HIGH_RESOLUTION_SENSOR` absent).
+* RAW_SENSOR, MANUAL_SENSOR, MANUAL_POST_PROCESSING on every back sensor; ISO 12–3200, shutter
+  1/12000–0.18 s (logical camera), AE/AWB lock, 60 fps AE range, EV ±2 in 0.1 steps.
+* No `COLOR_CORRECTION_MODE_CCT`: Kelvin WB is engine-side (approximate, flagged).
+* OIS is listed as OFF-only on the logical camera (ON on physical ones): the app leaves the key
+  unset there so the HAL default applies.
+* Extensions: NIGHT, BOKEH, FACE_RETOUCH. Colour spaces: sRGB, Display P3, BT.2020 HLG.
+* Optical zoom ratios from focal lengths are 2.74 (3x) and 5.06 (5x). Samsung may switch
+  sensors only at the nominal 3.0/5.0; `LensVerifier` checks the active physical id and moves
+  to the nominal ratio if needed, else shows a "crop" badge.
+* Device validation (self-test, same date): GPU colour parity PASS for 5 looks (worst max error
+  2.3 levels, limit 6), rotation/mirroring PASS, Adreno 830 with half-float targets, LUT bake
+  241–271 ms warm (≈2 s on a cold start).
+
 What matters is not the hardware but what Samsung exposes through Camera2 to third-party apps,
 which differs from the stock camera and changes between firmware versions. The app therefore
 **never hardcodes capabilities**. `camera/capabilities` reads every relevant
@@ -174,9 +195,9 @@ RequestPlan` with warnings for anything it had to change. Notable rules:
 |---|---|---|
 | 1 | Engine, recipe system, capability discovery, request planning | done, host-tested |
 | 2 | Camera2 session, GPU preview/still, export, UI, perf monitor | done, compiles; not device-validated |
-| 3 | On-device validation: self-test (GPU colour parity, rotation, DNG structure, measured fps benchmark, capture timing), instrumented GPU tests | tooling done; awaiting a run on the S25U |
+| 3 | On-device validation: self-test (GPU colour parity, rotation, DNG structure, measured fps benchmark, capture timing), instrumented GPU tests | done on S25U: colour + geometry PASS; DNG check and fps benchmark still to run |
 | 4 | RAW-domain pipeline: demosaic + colour matrix from RAW_SENSOR into the engine's scene-linear input mode (already supported by `InputEncoding.SCENE_LINEAR`); Display P3 output | |
 | 5 | Recipe editor UI, Room-backed user recipe library, import/export UI (codec already done) | |
 | 6 | Multi-frame: burst align/merge for noise and HDR where reliable | |
 | 7 | Gallery with before/after (unprocessed copy already saved), re-render with another recipe | |
-| 8 | 200 MP tiled processing, extensions (night) if exposed | |
+| 8 | Night extension (exposed on S25U), 10-bit HLG capture for highlight headroom, Display P3 output. (200 MP: not exposed to apps on S25U — dropped) | |

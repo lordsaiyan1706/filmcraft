@@ -150,15 +150,45 @@ class SelfTest(
 
     suspend fun latestDng(): List<CheckResult> {
         val rec = captureLog?.lastWithDng()
-        val uri = rec?.dng ?: return listOf(
-            CheckResult("dng", "RAW (DNG)", CheckStatus.SKIPPED, "No DNG captured this session. Enable RAW, take a photo, then run again."),
+        // Prefer this session's last DNG (its RAW stream size is known); otherwise the newest
+        // DNG the app saved earlier (size check skipped).
+        val found = withContext(Dispatchers.IO) { locateDng(rec) } ?: return listOf(
+            CheckResult(
+                "dng", "RAW (DNG)", CheckStatus.SKIPPED,
+                if (rec != null) "The DNG saved this session (${rec.dngName}) no longer exists — it was deleted or moved. Take a new RAW photo and run again."
+                else "No DNG found in Pictures/FilmCraft. Enable RAW, take a photo, then run again.",
+            ),
         )
+        val (uri, how) = found
         val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
             ?: return listOf(CheckResult("dng", "RAW (DNG)", CheckStatus.FAIL, "Cannot read $uri"))
+        val sameSession = how != "newest DNG in Pictures/FilmCraft"
         val results = withContext(Dispatchers.Default) {
-            DngInspector.inspect(bytes, rec.rawStreamSize?.width, rec.rawStreamSize?.height)
+            DngInspector.inspect(bytes, rec?.rawStreamSize?.width?.takeIf { sameSession }, rec?.rawStreamSize?.height?.takeIf { sameSession })
         }
-        return listOf(CheckResult("dng.source", "DNG under test", CheckStatus.INFO, "lens ${rec.lensLabel}x, camera ${rec.cameraId}${rec.physicalId?.let { "/$it" } ?: ""}, ${bytes.size / 1024} KB")) + results
+        val source = if (rec != null && sameSession) "lens ${rec.lensLabel}x, camera ${rec.cameraId}${rec.physicalId?.let { "/$it" } ?: ""}, " else ""
+        return listOf(CheckResult("dng.source", "DNG under test", CheckStatus.INFO, "$source${bytes.size / 1024} KB, found via $how")) + results
+    }
+
+    /** Finds the DNG to test: recorded URI, then by file name, then the newest one the app saved. */
+    private fun locateDng(rec: CaptureRecord?): Pair<android.net.Uri, String>? {
+        val resolver = context.contentResolver
+        fun readable(uri: android.net.Uri) = runCatching { resolver.openFileDescriptor(uri, "r")?.use { true } ?: false }.getOrDefault(false)
+        rec?.dng?.let { if (readable(it)) return it to "recorded URI" }
+        val collection = android.provider.MediaStore.Images.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        fun query(selection: String, args: Array<String>): android.net.Uri? =
+            resolver.query(
+                collection, arrayOf(android.provider.MediaStore.MediaColumns._ID), selection, args,
+                "${android.provider.MediaStore.MediaColumns.DATE_ADDED} DESC",
+            )?.use { c -> if (c.moveToFirst()) android.content.ContentUris.withAppendedId(collection, c.getLong(0)) else null }
+        rec?.dngName?.let { name ->
+            query("${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} = ?", arrayOf(name))?.let { if (readable(it)) return it to "file name (the recorded MediaStore id had changed)" }
+        }
+        query(
+            "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? AND ${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+            arrayOf("%.dng", "%FilmCraft%"),
+        )?.let { if (readable(it)) return it to "newest DNG in Pictures/FilmCraft" }
+        return null
     }
 
     fun benchmarks(): List<CheckResult> {
