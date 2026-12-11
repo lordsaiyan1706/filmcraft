@@ -1,13 +1,14 @@
 # First-launch introduction
 
-Five pages shown once, before the camera asks for permission (`app/…/onboarding/`).
+Five pages shown once, before the camera asks for permission (`app/…/onboarding/`). Copy is kept to a
+number and a headline per page — no supporting paragraphs or marketing captions.
 
 | Page | Headline | Visual (all real app output) |
 |---|---|---|
 | 01 Welcome | Photography, your way. | A photograph rendered in the Kerbside recipe inside viewfinder corner marks; fallback: drawn lens/iris |
 | 02 Film simulations | Every frame has a character. | The same photograph in five built-in recipes (Kerbside, Golden Hours, Summer 1987, Anamorphic, Silver Street), cross-fading; tap a thumbnail to choose; fallback: the colour checker rendered through each look |
 | 03 Recipes | Make it yours. | The real values of the Kerbside recipe (film, DR, highlights, shadows, colour, colour chrome, grain, white balance) with proportional tracks that draw in |
-| 04 Computational | More than a filter. | Draggable before/after: the unprocessed source vs. the same frame in Kerbside; tags name shipped features only (multi-frame HDR, RAW development, colour engine) |
+| 04 Computational | More than a filter. | Draggable before/after: the unprocessed source vs. the same frame in Kerbside |
 | 05 Ready | Your perspective. Your camera. | An iris that opens; the page turns to the camera's ink and "Open Camera" fades into the viewfinder |
 
 ## Imagery
@@ -17,7 +18,7 @@ No stock or invented imagery is used. The photograph comes from, in order:
 2. **The user's own photographs**: the newest unprocessed source FilmCraft kept for re-rendering
    (app-private, Settings → Gallery). After an update, the introduction therefore shows the user's work.
 3. **No photograph** (fresh install): the colour checker rendered by the engine through each look, and
-   drawn camera graphics. Captions always say which of these is shown.
+   drawn camera graphics.
 
 Every look is rendered by the real still renderer (`StillRenderer.renderBitmap`, same LUT, grain and
 finishing as captures), one at a time in the background, so the first page appears immediately.

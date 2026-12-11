@@ -69,11 +69,11 @@ import kotlin.math.sin
 private data class PageCopy(val label: String, val headline: String, val body: String)
 
 private val PAGES = listOf(
-    PageCopy("01 — WELCOME", "Photography,\nyour way.", "Discover a new way to capture, create and experience photographs."),
-    PageCopy("02 — FILM SIMULATIONS", "Every frame has\na character.", "Explore iconic film-inspired colours, tones and textures. Find the look that feels like yours."),
-    PageCopy("03 — RECIPES", "Make it yours.", "Create, customise and save your own film recipes. Build a signature look for every moment."),
-    PageCopy("04 — COMPUTATIONAL", "More than\na filter.", "Bring together computational photography and creative colour science to capture photographs with character."),
-    PageCopy("05 — READY", "Your perspective.\nYour camera.", "Your creative camera experience is ready. Let's make something worth remembering."),
+    PageCopy("01", "Photography,\nyour way.", ""),
+    PageCopy("02", "Every frame has\na character.", ""),
+    PageCopy("03", "Make it yours.", ""),
+    PageCopy("04", "More than\na filter.", ""),
+    PageCopy("05", "Your perspective.\nYour camera.", ""),
 )
 
 private const val PAGE_COUNT = 5
@@ -203,8 +203,10 @@ private fun Page(page: Int, offset: Float, pager: PagerState, state: OnboardingS
                 copy.headline, style = (if (compact) OnbType.DisplayCompact else OnbType.Display).copy(color = tone.fg),
                 modifier = Modifier.semantics { heading() },
             )
-            Spacer(Modifier.height(14.dp))
-            Text(copy.body, style = OnbType.Body.copy(color = tone.grey), maxLines = 4, overflow = TextOverflow.Ellipsis)
+            if (copy.body.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text(copy.body, style = OnbType.Body.copy(color = tone.grey), maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -232,11 +234,7 @@ private fun WelcomeVisual(state: OnboardingState, offset: Float, tone: OnbTone) 
                 FrameMarks(Modifier.fillMaxSize().padding(14.dp))
             }
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth()) {
-                Text(state.looks.first().recipe.name.uppercase(), style = OnbType.Label.copy(color = tone.fg))
-                Spacer(Modifier.weight(1f))
-                Text(if (state.sourceIsUsersPhoto) "YOUR PHOTOGRAPH" else OnboardingContent.profileName(state.looks.first().recipe).uppercase(), style = OnbType.Label.copy(color = tone.grey))
-            }
+            Text(state.looks.first().recipe.name.uppercase(), style = OnbType.Label.copy(color = tone.grey))
         }
     } else {
         LensComposition(offset, tone, Modifier.fillMaxSize())
@@ -328,11 +326,6 @@ private fun FilmVisual(state: OnboardingState, active: Boolean, tone: OnbTone) {
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            if (hasPhoto) "Rendered by FilmCraft from ${if (state.sourceIsUsersPhoto) "your photograph" else "one photograph"}" else "Colour chart rendered by the FilmCraft engine",
-            style = OnbType.Label.copy(color = tone.grey, fontSize = OnbType.Label.fontSize * 0.85f, letterSpacing = OnbType.Label.letterSpacing * 0.5f),
-        )
     }
 }
 
@@ -343,15 +336,7 @@ private fun RecipeVisual(active: Boolean, tone: OnbTone) {
     val recipe = OnboardingContent.featured
     val rows = remember { OnboardingContent.rows(recipe) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 4.dp), verticalArrangement = Arrangement.Center) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("RECIPE", style = OnbType.Label.copy(color = tone.grey))
-            Spacer(Modifier.weight(1f))
-            Text("EDITABLE COPY", style = OnbType.Label.copy(color = tone.grey))
-        }
-        Spacer(Modifier.height(10.dp))
         Text(recipe.name, style = OnbType.Display.copy(color = tone.fg, fontSize = OnbType.Display.fontSize * 0.75f, lineHeight = OnbType.Display.lineHeight * 0.75f))
-        Spacer(Modifier.height(4.dp))
-        Text(recipe.description, style = OnbType.Small.copy(color = tone.grey), maxLines = 2)
         Spacer(Modifier.height(18.dp))
         rows.forEachIndexed { i, row ->
             val target = if (active) 1f else 0f
@@ -429,13 +414,6 @@ private fun CompareVisual(state: OnboardingState, active: Boolean, tone: OnbTone
             }
             Text("BEFORE", style = OnbType.Label.copy(color = Color.White), modifier = Modifier.align(Alignment.TopStart).padding(12.dp).background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(2.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
             Text("AFTER", style = OnbType.Label.copy(color = Color.White), modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(2.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("MULTI-FRAME HDR", "RAW DEVELOPMENT", "COLOUR ENGINE").forEach {
-                Text(it, style = OnbType.Label.copy(color = tone.fg, fontSize = OnbType.Label.fontSize * 0.8f, letterSpacing = OnbType.Label.letterSpacing * 0.5f),
-                    modifier = Modifier.border(1.dp, tone.hair, RoundedCornerShape(12.dp)).padding(horizontal = 9.dp, vertical = 5.dp))
-            }
         }
     }
 }
