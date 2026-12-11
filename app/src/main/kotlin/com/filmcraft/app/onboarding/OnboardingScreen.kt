@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -170,12 +171,14 @@ private fun Page(page: Int, offset: Float, pager: PagerState, state: OnboardingS
     val copy = PAGES[page]
     val px = with(LocalDensity.current) { 1.dp.toPx() }
     val settled = pager.settledPage == page
-    Column(Modifier.fillMaxSize()) {
+    // Clip each page so its drifting visual never shows on a neighbouring page.
+    Column(Modifier.fillMaxSize().clipToBounds()) {
         Box(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp).padding(top = 4.dp)
                 .graphicsLayer {
-                    // The visual travels a little against the swipe (parallax) and eases in scale.
-                    translationX = offset * size.width * 0.18f
+                    // The visual lags the swipe a little (parallax): it moves away from the screen edge it
+                    // is leaving or arriving from, never into the neighbouring page.
+                    translationX = offset * size.width * 0.18f * PARALLAX_SIGN
                     val s = 1f - 0.04f * abs(offset).coerceAtMost(1f)
                     scaleX = s; scaleY = s
                     alpha = 1f - 0.5f * abs(offset).coerceAtMost(1f)
@@ -322,7 +325,12 @@ private fun FilmVisual(state: OnboardingState, active: Boolean, tone: OnbTone) {
                     Spacer(Modifier.height(6.dp))
                     Box(Modifier.fillMaxWidth().height(2.dp).background(if (on) OnbColors.Accent else Color.Transparent))
                     Spacer(Modifier.height(4.dp))
-                    Text(look.recipe.name.uppercase(), style = OnbType.Label.copy(color = if (on) tone.fg else tone.grey, fontSize = OnbType.Label.fontSize * 0.8f, letterSpacing = OnbType.Label.letterSpacing * 0.5f), maxLines = 1, overflow = TextOverflow.Clip)
+                    androidx.compose.foundation.text.BasicText(
+                        look.recipe.name.uppercase(),
+                        style = OnbType.Label.copy(color = if (on) tone.fg else tone.grey, letterSpacing = OnbType.Label.letterSpacing * 0.4f),
+                        maxLines = 1,
+                        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 7.sp, maxFontSize = OnbType.Label.fontSize * 0.8f),
+                    )
                 }
             }
         }
@@ -442,3 +450,9 @@ private fun ReadyVisual(active: Boolean, tone: OnbTone) {
         drawCircle(OnbColors.Accent, 3.dp.toPx(), Offset(c.x, c.y - r - 12.dp.toPx()))
     }
 }
+
+/**
+ * In the pager, the page to the right of the current one has offset -1 (position - page). A negative
+ * translation would slide its visual left, into view; the visual has to move the other way.
+ */
+private const val PARALLAX_SIGN = -1f
