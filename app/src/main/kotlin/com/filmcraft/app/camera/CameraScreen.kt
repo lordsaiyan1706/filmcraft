@@ -204,6 +204,15 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderInf
                 modifier = Modifier.fillMaxSize(),
             )
             GridOverlay(ui.settings.grid, Modifier.fillMaxSize())
+            // Shutter blackout: instant black, then open again over ~160 ms, like a shutter cycling.
+            val blackout = remember { androidx.compose.animation.core.Animatable(0f) }
+            LaunchedEffect(Unit) {
+                vm.shutterEvents.collect {
+                    blackout.snapTo(1f)
+                    blackout.animateTo(0f, androidx.compose.animation.core.tween(160, easing = androidx.compose.animation.core.LinearOutSlowInEasing))
+                }
+            }
+            if (blackout.value > 0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = blackout.value)))
             val focus = ui.controls.focus
             if (focus is FocusMode.Locked && focus.point != null) {
                 FocusReticle(focus.point!!.x, focus.point!!.y, vf.live.afState, Modifier.fillMaxSize())
@@ -307,7 +316,7 @@ private fun ControlDeck(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderIn
             Spacer(Modifier.weight(1f))
             ShutterButton(
                 enabled = ui.session is SessionState.Active && ui.lookReady && !ui.capturing,
-                busy = ui.capturing, onClick = vm::capture,
+                busy = ui.capturing, onClick = vm::capture, onPress = vm::shutterPressed,
             )
             Spacer(Modifier.weight(1f))
             Box(

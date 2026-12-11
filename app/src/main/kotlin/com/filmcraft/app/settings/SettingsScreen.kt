@@ -82,6 +82,20 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
             listOf(85, 92, 95, 98).forEach { q -> FcChip("$q", s.jpegQuality == q, { vm.updateSettings { it.copy(jpegQuality = q) } }) }
         }
+        Section("SHUTTER")
+        Text("Shutter sound", style = FcType.Body)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            listOf("CLASSIC" to "CLASSIC", "SYSTEM" to "SYSTEM", "OFF" to "OFF").forEach { (v, l) ->
+                FcChip(l, s.shutterSound == v, { vm.updateSettings { it.copy(shutterSound = v) } })
+            }
+        }
+        Text(
+            "Classic is FilmCraft's own quiet leaf-shutter sound. Silent and vibrate mode mute it, except in regions " +
+                "where a camera sound is required by law (then the system shutter sound always plays).",
+            style = FcType.Caption,
+        )
+        Toggle("Haptic feedback", s.shutterHaptics) { v -> vm.updateSettings { it.copy(shutterHaptics = v) } }
+        Toggle("Shutter animation", s.shutterAnimation) { v -> vm.updateSettings { it.copy(shutterAnimation = v) } }
         Section("GALLERY")
         Text("Keep sources for re-rendering", style = FcType.Body)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {

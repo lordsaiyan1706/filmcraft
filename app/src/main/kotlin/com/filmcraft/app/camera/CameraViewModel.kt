@@ -121,7 +121,12 @@ class CameraViewModel @Inject constructor(
     private val recipes: RecipeStore,
     private val lutCache: LutCache,
     private val sources: SourceStore,
+    private val shutterFeedback: ShutterFeedback,
 ) : ViewModel() {
+
+    private val _shutterEvents = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    /** Emits once per accepted shutter press (drives the viewfinder blackout). */
+    val shutterEvents: kotlinx.coroutines.flow.SharedFlow<Unit> = _shutterEvents
 
     private val _ui = MutableStateFlow(CameraUiState())
     val ui: StateFlow<CameraUiState> = _ui.asStateFlow()
@@ -166,6 +171,7 @@ class CameraViewModel @Inject constructor(
             }
         }
         viewModelScope.launch { rawGpu = runCatching { still.supportsRaw() }.getOrDefault(false); _ui.update { it.copy(rawDevelopmentAvailable = rawGpu) } }
+        viewModelScope.launch(Dispatchers.Default) { shutterFeedback.prepare() }
         viewModelScope.launch { loadLenses() }
         viewModelScope.launch { samplePerformance() }
         viewModelScope.launch {
@@ -644,6 +650,9 @@ class CameraViewModel @Inject constructor(
         val module = st.module ?: return
         if (st.capturing || st.processing >= MAX_PENDING) return
         _ui.update { it.copy(capturing = true) }
+        // Feedback at the moment of the press (with ZSL that is the moment of the photo).
+        shutterFeedback.fired(runCatching { ShutterSound.valueOf(st.settings.shutterSound) }.getOrDefault(ShutterSound.CLASSIC), st.settings.shutterHaptics)
+        if (st.settings.shutterAnimation) _shutterEvents.tryEmit(Unit)
         val t0 = SystemClock.elapsedRealtime()
         val orientation = deviceOrientation
         val rotation = stillRotation(module.sensorOrientation, orientation, module.facing)
@@ -847,6 +856,9 @@ class CameraViewModel @Inject constructor(
     }
 
     fun lastPhoto(): Uri? = _ui.value.lastPhotoUri
+
+    /** Finger down on the shutter. */
+    fun shutterPressed() = shutterFeedback.pressed(_ui.value.settings.shutterHaptics)
 
     suspend fun sourceUsageBytes(): Long = withContext(Dispatchers.IO) { sources.usedBytes() }
     fun clearSources() = viewModelScope.launch(Dispatchers.IO) { sources.clear() }

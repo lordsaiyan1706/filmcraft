@@ -5,6 +5,7 @@
     <uses-feature android:glEsVersion="0x00030001" android:required="true" />
 
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:largeHeap="true"

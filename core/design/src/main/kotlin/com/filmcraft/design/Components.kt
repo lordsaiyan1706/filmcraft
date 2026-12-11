@@ -45,9 +45,14 @@ import kotlin.math.roundToInt
 
 /** Large shutter release: engraved outer ring, paper-white button that depresses on touch. */
 @Composable
-fun ShutterButton(enabled: Boolean, busy: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 78.dp) {
+fun ShutterButton(
+    enabled: Boolean, busy: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 78.dp,
+    /** Called when a finger lands on the button (half-press feel), before release. */
+    onPress: (() -> Unit)? = null,
+) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
+    androidx.compose.runtime.LaunchedEffect(pressed) { if (pressed && enabled) onPress?.invoke() }
     val scale by animateFloatAsState(if (pressed) 0.92f else 1f, label = "shutter")
     Box(
         modifier
