@@ -9,7 +9,10 @@ camera run at 30 fps with ~1.3–2.8 ms GPU per frame. Still unverified:
 
 * Which camera ids / physical cameras Samsung exposes to third-party apps, and whether each lens
   works DIRECT or only via logical zoom. Run Settings → *Camera capability report* and share it.
-* Whether the 3x/5x buttons get the tele sensors (the app now checks and shows a CROP badge if not).
+* Forcing the 3x/5x sensors with physical streams (with and without RAW) depends on Samsung
+  accepting those stream combinations; the app falls back and reports it when not.
+* With a forced lens, manual ISO/shutter limits shown are the logical camera's; the camera clamps
+  requests to the tele sensor's own range (e.g. ISO 50 minimum on the 3x).
 * Preview orientation and front-camera mirroring. The preview uses the SurfaceTexture transform
   matrix supplied by the camera service; stills apply `SENSOR_ORIENTATION` + device orientation
   (unit-tested arithmetic). Front stills are saved un-mirrored.

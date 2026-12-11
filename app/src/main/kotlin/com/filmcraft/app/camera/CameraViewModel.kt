@@ -34,6 +34,7 @@ import com.filmcraft.camera.perf.BenchmarkResult
 import com.filmcraft.camera.session.Camera2Session
 import com.filmcraft.camera.session.CapturedStill
 import com.filmcraft.camera.session.SessionSpec
+import com.filmcraft.camera.session.PhysicalTarget
 import com.filmcraft.camera.session.SessionState
 import com.filmcraft.camera.session.LensCheck
 import com.filmcraft.camera.session.LensVerifier
@@ -227,8 +228,10 @@ class CameraViewModel @Inject constructor(
     fun selectLens(index: Int) {
         val lens = _ui.value.lenses.getOrNull(index) ?: return
         if (lens.key == _ui.value.activeLens?.key) return
+        // Zoom-only switch on the same logical camera; a forced lens needs its streams rebound.
         val sameDevice = lens.openCameraId == openedCameraId && lens.strategy == LensStrategy.LOGICAL_ZOOM &&
-            _ui.value.activeLens?.strategy == LensStrategy.LOGICAL_ZOOM && _ui.value.session is SessionState.Active
+            _ui.value.activeLens?.strategy == LensStrategy.LOGICAL_ZOOM && _ui.value.session is SessionState.Active &&
+            !lensForced && !wantsForcedLens(lens)
         _ui.update { it.copy(activeLens = lens, controls = it.controls.copy(focus = FocusMode.Continuous)) }
         startLensCheck(lens)
         viewModelScope.launch { settingsRepo.update { it.copy(lastLensKey = lens.key) } }
@@ -278,16 +281,31 @@ class CameraViewModel @Inject constructor(
         preview.setInput(previewSize.width, previewSize.height, rotated)
         val surface = cameraSurface ?: Surface(st).also { cameraSurface = it }
         val settings = _ui.value.settings
+        val rawWanted = settings.rawEnabled || settings.rawProcessing
         val rawAvailable = module.supportsRaw && module.stream(Fmt.RAW_SENSOR) != null
         val yuv = chooseStillSize(module)
-        val raw = if ((settings.rawEnabled || settings.rawProcessing) && rawAvailable) module.stream(Fmt.RAW_SENSOR)?.max else null
+        val raw = if (rawWanted && rawAvailable) module.stream(Fmt.RAW_SENSOR)?.max else null
+        // Tele / non-main sensors behind a logical camera: bind the streams to the sensor itself.
+        val physicalModule = if (wantsForcedLens(lens)) capabilities.module(lens.sensorId) else null
+        val physical = physicalModule?.takeIf { pm -> pm.stream(Fmt.PRIVATE)?.sizes?.contains(previewSize) == true }?.let { pm ->
+            PhysicalTarget(
+                pm.id, chooseStillSize(pm),
+                if (rawWanted && pm.supportsRaw) pm.stream(Fmt.RAW_SENSOR)?.max else null,
+            )
+        }
         _ui.update { it.copy(module = module, rawAvailable = rawAvailable, previewAspect = previewAspect(previewSize, rotated)) }
+        lensForced = physical != null // assume success while opening; corrected below
         // Plan first so the session starts streaming with the right settings.
         refresh(applyNow = true)
-        val streams = session.open(SessionSpec(lens, module, surface, previewSize, yuv, raw))
+        val streams = session.open(SessionSpec(lens, module, surface, previewSize, yuv, raw, physical))
         openedCameraId = lens.openCameraId
-        if (lensVerifier?.lensKey != lens.key) startLensCheck(lens)
-        if (streams.notes.isNotEmpty()) _ui.update { it.copy(message = streams.notes.joinToString()) }
+        lensForced = streams.physicalId != null && streams.physicalId == lens.sensorId
+        if (lensForced) {
+            lensVerifier = null
+            val rawOk = physicalModule?.supportsRaw == true && streams.raw != null
+            _ui.update { it.copy(lensCheck = LensCheck.Direct, rawAvailable = if (rawWanted) rawOk else (physicalModule?.supportsRaw == true)) }
+        } else if (lensVerifier?.lensKey != lens.key) startLensCheck(lens)
+        if (streams.notes.isNotEmpty()) notify(streams.notes.joinToString(), 5000)
         refresh()
     }
 
@@ -366,8 +384,19 @@ class CameraViewModel @Inject constructor(
      * (recipe, applied DR or engine-side WB), re-bakes the LUT. Plan and LUT are applied together
      * so the preview never shows a DR exposure shift without its matching compensation.
      */
+    /** True while every stream is bound to the selected lens's physical sensor. */
+    private var lensForced = false
+
+    /** Lenses behind a logical camera other than its default (1x) sensor are forced physically. */
+    private fun wantsForcedLens(lens: LensOption) =
+        lens.strategy == LensStrategy.LOGICAL_ZOOM && kotlin.math.abs(lens.relativeZoom - 1f) > 0.05f
+
+    /** Zoom ratio for requests: 1.0 when the sensor is forced (it already gives the lens's view). */
     private fun currentZoom(lens: LensOption): Float =
-        lensVerifier?.takeIf { it.lensKey == lens.key }?.zoomRatio ?: lens.zoomRatio
+        if (lensForced) 1f else lensVerifier?.takeIf { it.lensKey == lens.key }?.zoomRatio ?: lens.zoomRatio
+
+    /** Zoom used to map taps into the logical camera's coordinates (the lens's view). */
+    private fun meteringZoom(lens: LensOption): Float = if (lensForced) lens.relativeZoom else currentZoom(lens)
 
     private fun startLensCheck(lens: LensOption?) {
         lensVerifier = lens?.let { LensVerifier(it, SystemClock.elapsedRealtime()) }
@@ -383,7 +412,7 @@ class CameraViewModel @Inject constructor(
         val wb = WhiteBalancePlanner.plan(recipe.whiteBalance, wbSupport(module))
         val mapper = module.activeArray?.let {
             MeteringMapper(it, module.sensorOrientation, mirrored = module.facing == Facing.FRONT,
-                zoomRatio = if (lens.strategy == LensStrategy.LOGICAL_ZOOM) currentZoom(lens) else 1f)
+                zoomRatio = if (lens.strategy == LensStrategy.LOGICAL_ZOOM) meteringZoom(lens) else 1f)
         }
         val plan = RequestPlanner.plan(
             module, st.controls,

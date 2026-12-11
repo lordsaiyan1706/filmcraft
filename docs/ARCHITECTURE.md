@@ -69,6 +69,14 @@ sensor area, and for each sensor chooses:
    (`LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID`) so the UI never claims a lens that is not in use;
 3. sensors reachable neither way are omitted rather than faked by digital crop.
 
+**Forced lenses (0.8.1).** Zoom-ratio switching lets the HAL pick the sensor, and with a RAW
+stream configured Samsung keeps the main sensor (3x/5x became crops). For LOGICAL_ZOOM lenses
+other than the default sensor, every stream is now bound to the lens's physical sensor with
+`OutputConfiguration.setPhysicalCameraId`, requests use zoom ratio 1.0, taps are mapped into the
+lens's field of view, and RAW/DNG metadata come from that sensor's own result and
+characteristics. If the HAL rejects the combination the session falls back, in order: forced lens
+without RAW, then zoom-ratio switching (verified per frame, CROP badge) — and the app says which.
+
 ## 3. Module structure
 
 ```

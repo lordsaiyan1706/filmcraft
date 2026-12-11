@@ -15,10 +15,26 @@ data class SessionSpec(
     val yuvSize: SizeI?,
     /** DNG source (RAW_SENSOR), when RAW capture is enabled and supported. */
     val rawSize: SizeI?,
+    /**
+     * Force a physical sensor of a logical camera: every stream is bound to it with
+     * OutputConfiguration.setPhysicalCameraId, so the HAL cannot substitute another sensor (as it
+     * does with zoom-ratio switching, notably when a RAW stream is configured).
+     */
+    val physical: PhysicalTarget? = null,
 )
 
+/** Stream sizes for a forced physical sensor (from that sensor's own stream configurations). */
+data class PhysicalTarget(val id: String, val yuvSize: SizeI?, val rawSize: SizeI?)
+
 /** Streams actually configured (may be reduced from the spec by fallbacks). */
-data class ConfiguredStreams(val preview: SizeI, val yuv: SizeI?, val raw: SizeI?, val notes: List<String>)
+data class ConfiguredStreams(
+    val preview: SizeI,
+    val yuv: SizeI?,
+    val raw: SizeI?,
+    val notes: List<String>,
+    /** Physical sensor all streams are bound to, or null when the HAL chooses (zoom ratio). */
+    val physicalId: String? = null,
+)
 
 sealed interface SessionState {
     data object Closed : SessionState

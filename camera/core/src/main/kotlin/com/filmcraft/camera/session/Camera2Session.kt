@@ -17,6 +17,7 @@ import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
 import android.media.ImageReader
+import android.view.Surface
 import android.media.ExifInterface
 import android.os.Handler
 import android.os.HandlerThread
@@ -80,6 +81,14 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
     /** Zero-shutter-lag ring (multi-frame HDR): full-res frames streamed while framing. */
     private val ring = ZslRing<Image>(ZSL_CAPACITY) { runCatching { it.close() } }
     @Volatile private var zslEnabled = false
+
+    /** Physical sensor the streams are bound to (forced lens), and its characteristics. */
+    @Volatile private var physicalId: String? = null
+    private var physicalCharacteristics: CameraCharacteristics? = null
+
+    /** For a forced lens, RAW data and DNG metadata must come from that sensor's own result. */
+    private fun rawResult(result: TotalCaptureResult): CaptureResult =
+        physicalId?.let { id -> runCatching { result.physicalCameraTotalResults[id] }.getOrNull() } ?: result
 
     // Frame-rate measurement.
     private var fpsWindowStart = 0L
@@ -213,36 +222,46 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
      * Configures outputs, trying progressively simpler stream combinations until the HAL accepts
      * one (checked with isSessionConfigurationSupported where available, otherwise by attempting).
      */
+    private data class Attempt(val yuv: SizeI?, val raw: SizeI?, val physicalId: String?, val label: String)
+
     private suspend fun configure(dev: CameraDevice, s: SessionSpec): ConfiguredStreams {
         val attempts = buildList {
-            add(Triple(s.yuvSize, s.rawSize, "requested"))
-            if (s.rawSize != null) add(Triple(s.yuvSize, null, "without RAW"))
-            if (s.yuvSize != null) add(Triple(s.previewSize, null, "YUV reduced to preview size"))
-            add(Triple(null, null, "preview only"))
+            s.physical?.let { p ->
+                add(Attempt(p.yuvSize, p.rawSize, p.id, "lens forced"))
+                if (p.rawSize != null) add(Attempt(p.yuvSize, null, p.id, "lens forced, RAW not available on this lens"))
+            }
+            val tag = if (s.physical != null) "lens could not be forced; " else ""
+            add(Attempt(s.yuvSize, s.rawSize, null, if (s.physical != null) "${tag}camera chooses the sensor" else "requested"))
+            if (s.rawSize != null) add(Attempt(s.yuvSize, null, null, "${tag}without RAW"))
+            if (s.yuvSize != null) add(Attempt(s.previewSize, null, null, "${tag}YUV reduced to preview size"))
+            add(Attempt(null, null, null, "${tag}preview only"))
         }.distinct()
         val notes = mutableListOf<String>()
-        for ((yuv, raw, label) in attempts) {
-            val yuvR = yuv?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.YUV_420_888, YUV_MAX_IMAGES) }
-            val rawR = raw?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.RAW_SENSOR, RAW_MAX_IMAGES) }
+        for (a in attempts) {
+            val yuvR = a.yuv?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.YUV_420_888, YUV_MAX_IMAGES) }
+            val rawR = a.raw?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.RAW_SENSOR, RAW_MAX_IMAGES) }
+            fun out(surface: Surface) = OutputConfiguration(surface).apply { a.physicalId?.let { setPhysicalCameraId(it) } }
             val outputs = buildList {
-                add(OutputConfiguration(s.previewSurface))
-                yuvR?.let { add(OutputConfiguration(it.surface)) }
-                rawR?.let { add(OutputConfiguration(it.surface)) }
+                add(out(s.previewSurface))
+                yuvR?.let { add(out(it.surface)) }
+                rawR?.let { add(out(it.surface)) }
             }
             val ok = try {
                 val created = createSession(dev, outputs)
                 session = created
                 true
             } catch (t: Throwable) {
-                Log.w(TAG, "session config '$label' rejected: ${t.message}")
+                Log.w(TAG, "session config '${a.label}' rejected: ${t.message}")
                 false
             }
             if (ok) {
                 yuvR?.setOnImageAvailableListener({ r -> drain(r) { img -> if (zslEnabled) ring.putFrame(img.timestamp, img) else pendingImages.put(img.timestamp, img) } }, handler)
                 rawR?.setOnImageAvailableListener({ r -> drain(r) { img -> pendingRaw.put(img.timestamp, img) } }, handler)
                 yuvReader = yuvR; rawReader = rawR
-                if (label != "requested") notes += "Stream configuration fell back to: $label"
-                return ConfiguredStreams(s.previewSize, yuv, raw, notes)
+                physicalId = a.physicalId
+                physicalCharacteristics = a.physicalId?.let { runCatching { manager.getCameraCharacteristics(it) }.getOrNull() }
+                if (a.label != "requested" && a.label != "lens forced") notes += "Streams: ${a.label}"
+                return ConfiguredStreams(s.previewSize, a.yuv, a.raw, notes, a.physicalId)
             }
             yuvR?.close(); rawR?.close()
         }
@@ -436,12 +455,12 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             if (rawImage != null) {
                 try {
                     if (rawData) {
-                        when (val r = withContext(Dispatchers.Default) { RawExtractor.extract(rawImage, result, characteristics!!) }) {
+                        when (val r = withContext(Dispatchers.Default) { RawExtractor.extract(rawImage, rawResult(result), physicalCharacteristics ?: characteristics!!) }) {
                             is RawExtractor.Result.Ok -> raw = r.frame
                             is RawExtractor.Result.Unavailable -> rawNote = r.reason
                         }
                     }
-                    if (saveDng) dng = withContext(Dispatchers.IO) { writeDng(rawImage, result, rotationDegrees) }
+                    if (saveDng) dng = withContext(Dispatchers.IO) { writeDng(rawImage, rawResult(result), rotationDegrees) }
                 } catch (t: Throwable) {
                     Log.e(TAG, "RAW handling failed", t)
                     rawNote = t.message ?: t.javaClass.simpleName
@@ -506,8 +525,10 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         rawReader?.let { r -> drain(r) { img -> pendingRaw.put(img.timestamp, img) } }
     }
 
-    private fun writeDng(image: Image, result: TotalCaptureResult, rotation: Int): ByteArray {
-        val ch = characteristics ?: error("No characteristics")
+    private fun writeDng(image: Image, result: CaptureResult, rotation: Int): ByteArray {
+        // A forced lens's RAW must be described by that sensor's characteristics (colour matrices,
+        // calibration, CFA), not the logical camera's.
+        val ch = physicalCharacteristics ?: characteristics ?: error("No characteristics")
         val out = ByteArrayOutputStream(image.width * image.height * 2 + 65536)
         DngCreator(ch, result).use { dng ->
             dng.setOrientation(
@@ -527,6 +548,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         runCatching { session?.close() }
         runCatching { device?.close() }
         session = null; device = null; spec = null
+        physicalId = null; physicalCharacteristics = null
         yuvReader?.close(); rawReader?.close()
         yuvReader = null; rawReader = null
         pendingImages.clear()
