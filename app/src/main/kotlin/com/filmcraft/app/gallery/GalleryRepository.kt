@@ -47,16 +47,18 @@ class GalleryRepository @Inject constructor(
     private val lutCache: LutCache,
     private val exporter: PhotoExporter,
 ) {
+    private val albums = listOf(PhotoExporter.ALBUM) + PhotoExporter.LEGACY_ALBUMS
     private val collection get() = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
 
-    /** This app's own photos in Pictures/FilmCraft (other apps' files are never listed). */
+    /** This app's own photos in Pictures/Noira and earlier Pictures/FilmCraft (other apps' files are never listed). */
     suspend fun entries(): List<AlbumEntry<Uri>> = withContext(Dispatchers.IO) {
         val out = ArrayList<AlbumEntry<Uri>>()
         context.contentResolver.query(
             collection,
             arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.Images.Media.DATE_TAKEN, MediaStore.MediaColumns.MIME_TYPE),
-            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?",
-            arrayOf("%${PhotoExporter.ALBUM}%", context.packageName),
+            albums.joinToString(" OR ", "(", ")") { "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?" } +
+                " AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?",
+            (albums.map { "%/$it/%" } + context.packageName).toTypedArray(),
             "${MediaStore.Images.Media.DATE_TAKEN} DESC",
         )?.use { c ->
             while (c.moveToNext()) {

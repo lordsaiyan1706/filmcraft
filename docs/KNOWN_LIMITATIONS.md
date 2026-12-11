@@ -48,7 +48,7 @@ Still unverified:
 * Display P3 (optional): the viewfinder shows sRGB, so colours beyond sRGB are clipped there but not
   in the photo. Apps and screens without colour management show P3 JPEGs slightly desaturated.
 * Night mode is the vendor's extension: its exposure, noise reduction and tone are Samsung's
-  (FilmCraft applies the look on top); no RAW, manual exposure, HDR or flash; zoom only if the
+  (Noira applies the look on top); no RAW, manual exposure, HDR or flash; zoom only if the
   extension accepts it; processing may take several seconds.
 * 10-bit HLG capture is not used (deferred; the RAW paths provide the highlight headroom).
 * No clarity/local contrast stage yet (the recipe schema reserves it; it has no effect and is
@@ -81,5 +81,5 @@ Still unverified:
   photos only offer before/after when an `_original` was saved. Re-rendering cannot change white
   balance, exposure or dynamic range (they were applied at capture). Sources are JPEG (8-bit), so
   strong tone changes on re-render have less latitude than at capture.
-* The gallery shows only photos FilmCraft saved; there is no zoom in the photo view yet.
+* The gallery shows only photos Noira saved; there is no zoom in the photo view yet.
 * Video.

@@ -1,4 +1,8 @@
-# FilmCraft
+# Noira
+
+> Formerly **FilmCraft**. The package and code namespace (`com.filmcraft`) are unchanged, so updates
+> install over earlier builds; photos taken before the rename stay in `Pictures/FilmCraft` and are still
+> shown in the gallery. New photos go to `Pictures/Noira`.
 
 A native Android stills camera with an original colour engine and a deliberate, rangefinder-style
 shooting experience. Built for the Samsung Galaxy S25 Ultra; runs on any Camera2 device with

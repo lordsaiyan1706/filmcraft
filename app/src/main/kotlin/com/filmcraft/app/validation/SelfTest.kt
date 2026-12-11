@@ -344,13 +344,13 @@ class SelfTest(
             CheckResult(
                 "dng", "RAW (DNG)", CheckStatus.SKIPPED,
                 if (rec != null) "The DNG saved this session (${rec.dngName}) no longer exists — it was deleted or moved. Take a new RAW photo and run again."
-                else "No DNG found in Pictures/FilmCraft. Enable RAW, take a photo, then run again.",
+                else "No DNG found in Pictures/Noira. Enable RAW, take a photo, then run again.",
             ),
         )
         val (uri, how) = found
         val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
             ?: return listOf(CheckResult("dng", "RAW (DNG)", CheckStatus.FAIL, "Cannot read $uri"))
-        val sameSession = how != "newest DNG in Pictures/FilmCraft"
+        val sameSession = how != NEWEST_DNG
         val results = withContext(Dispatchers.Default) {
             DngInspector.inspect(bytes, rec?.rawStreamSize?.width?.takeIf { sameSession }, rec?.rawStreamSize?.height?.takeIf { sameSession })
         }
@@ -373,9 +373,9 @@ class SelfTest(
             query("${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} = ?", arrayOf(name))?.let { if (readable(it)) return it to "file name (the recorded MediaStore id had changed)" }
         }
         query(
-            "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? AND ${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
-            arrayOf("%.dng", "%FilmCraft%"),
-        )?.let { if (readable(it)) return it to "newest DNG in Pictures/FilmCraft" }
+            "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? AND (${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? OR ${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?)",
+            arrayOf("%.dng", "%/Noira/%", "%/FilmCraft/%"),
+        )?.let { if (readable(it)) return it to NEWEST_DNG }
         return null
     }
 
@@ -428,3 +428,5 @@ class SelfTest(
             "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}), Android ${Build.VERSION.RELEASE} / SDK ${Build.VERSION.SDK_INT}, ${Build.SOC_MODEL}"
     }
 }
+
+private const val NEWEST_DNG = "newest DNG in Pictures/Noira"

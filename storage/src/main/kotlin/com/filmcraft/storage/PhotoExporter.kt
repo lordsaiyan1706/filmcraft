@@ -43,7 +43,7 @@ data class ExportMetadata(
 data class SavedPhoto(val uri: Uri, val bytes: Long, val encodeMs: Long, val saveMs: Long)
 
 /**
- * Writes photographs to the shared Pictures/FilmCraft collection through MediaStore (no storage
+ * Writes photographs to the shared Pictures/Noira collection through MediaStore (no storage
  * permission needed on Android 10+). Originals are never overwritten: each capture gets new
  * entries, and the unprocessed version is only written when the user enables it.
  */
@@ -83,7 +83,7 @@ class PhotoExporter @Inject constructor(private val context: Context) {
             exif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, bitmap.width.toString())
             exif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, bitmap.height.toString())
             exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, "$recipeName ($profileName)")
-            exif.setAttribute(ExifInterface.TAG_USER_COMMENT, "FilmCraft recipe=$recipeId; profile=$profileName; rerendered")
+            exif.setAttribute(ExifInterface.TAG_USER_COMMENT, "Noira recipe=$recipeId; profile=$profileName; rerendered")
             exif.saveAttributes()
             val t1 = SystemClock.elapsedRealtime()
             val uri = insert(fileName, "image/jpeg", wallTimeMs) { out -> tmp.inputStream().use { it.copyTo(out, 1 shl 16) } }
@@ -129,7 +129,7 @@ class PhotoExporter @Inject constructor(private val context: Context) {
         exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, off)
         exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
         exif.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
-        exif.setAttribute(ExifInterface.TAG_SOFTWARE, "FilmCraft")
+        exif.setAttribute(ExifInterface.TAG_SOFTWARE, "Noira")
         exif.setAttribute(ExifInterface.TAG_LENS_MODEL, m.lensDescription)
         exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
         exif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, w.toString())
@@ -143,12 +143,15 @@ class PhotoExporter @Inject constructor(private val context: Context) {
         m.equivalentFocalMm?.let { exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, it.roundToInt().toString()) }
         exif.setAttribute(ExifInterface.TAG_FLASH, if (m.flashFired) "1" else "0")
         exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, "${m.recipeName} (${m.profileName})")
-        exif.setAttribute(ExifInterface.TAG_USER_COMMENT, "FilmCraft recipe=${m.recipeId}; profile=${m.profileName}; pipeline=${m.pipeline}")
+        exif.setAttribute(ExifInterface.TAG_USER_COMMENT, "Noira recipe=${m.recipeId}; profile=${m.profileName}; pipeline=${m.pipeline}")
         exif.saveAttributes()
     }
 
     companion object {
-        const val ALBUM = "FilmCraft"
+        const val ALBUM = "Noira"
+
+        /** Folders used by earlier versions (when the app was called FilmCraft); still listed in the gallery. */
+        val LEGACY_ALBUMS = listOf("FilmCraft")
 
         /** Capture facts carried over to re-rendered versions. */
         val COPIED_TAGS = listOf(

@@ -110,12 +110,12 @@ The GPU checks also run as instrumented tests (no camera needed):
 ## Shutter feedback checks (0.8.4)
 1. Touch the shutter and hold: a light tick. Release: a crisp double tap in step with the sound,
    and the viewfinder blinks black.
-2. Settings → Shutter: CLASSIC (FilmCraft's synthesised leaf shutter), SYSTEM, OFF; haptics and
+2. Settings → Shutter: CLASSIC (Noira's synthesised leaf shutter), SYSTEM, OFF; haptics and
    animation toggles.
 3. Silent or vibrate mode: no sound (unless the region requires one — then the system sound).
 
 ## Gallery checks (0.6.0)
-1. Take a few photos, then tap **VIEW** (bottom left): the photo opens in FilmCraft.
+1. Take a few photos, then tap **VIEW** (bottom left): the photo opens in Noira.
 2. Drag across the photo: left of the line is the image before the recipe, right is the photo.
 3. **RE-RENDER** → tap different recipes: a preview appears within ~1 s; **SAVE AS NEW PHOTO**
    creates `FC_…_r1.jpg` next to the original (the original is unchanged).

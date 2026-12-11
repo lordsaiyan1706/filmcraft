@@ -123,7 +123,7 @@ fun OnboardingScreen(vm: OnboardingViewModel, onFinished: () -> Unit) {
 private fun TopBar(tone: OnbTone, showSkip: Boolean, onSkip: () -> Unit) {
     val skipAlpha by animateFloatAsState(if (showSkip) 1f else 0f, tween(250), label = "skip")
     Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 28.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("FILMCRAFT", style = OnbType.Label.copy(color = tone.fg, letterSpacing = OnbType.Label.letterSpacing * 1.6f))
+        Text("NOIRA", style = OnbType.Label.copy(color = tone.fg, letterSpacing = OnbType.Label.letterSpacing * 1.6f))
         Spacer(Modifier.width(8.dp))
         Box(Modifier.size(5.dp).background(OnbColors.Accent, RoundedCornerShape(50)))
         Spacer(Modifier.weight(1f))

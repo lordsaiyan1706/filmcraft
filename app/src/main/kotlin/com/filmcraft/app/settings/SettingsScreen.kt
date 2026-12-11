@@ -80,7 +80,7 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
             vm.updateSettings { it.copy(rawProcessing = v) }
         }
         Text(
-            "Photos are developed from the sensor's RAW data by FilmCraft (demosaic, colour matrix, noise reduction, " +
+            "Photos are developed from the sensor's RAW data by Noira (demosaic, colour matrix, noise reduction, " +
                 "tone) instead of the camera's processing, with brightness matched to the viewfinder. The viewfinder " +
                 "still shows the camera's processing, so noise and detail can differ. With the option below on, the " +
                 "camera-processed version (_isp) is saved too for comparison.",
@@ -99,7 +99,7 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
             }
         }
         Text(
-            "Classic is FilmCraft's own quiet leaf-shutter sound. Silent and vibrate mode mute it, except in regions " +
+            "Classic is Noira's own quiet leaf-shutter sound. Silent and vibrate mode mute it, except in regions " +
                 "where a camera sound is required by law (then the system shutter sound always plays).",
             style = FcType.Caption,
         )
@@ -127,7 +127,7 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
         Link("Validation self-test", onValidation)
         Section("ABOUT")
         Link("Show introduction again", onShowIntroduction)
-        Text("FilmCraft colour is an original engine. Film looks are inspired approximations and are not affiliated with any film or camera manufacturer.", style = FcType.Caption, modifier = Modifier.padding(top = 24.dp))
+        Text("Noira colour is an original engine. Film looks are inspired approximations and are not affiliated with any film or camera manufacturer.", style = FcType.Caption, modifier = Modifier.padding(top = 24.dp))
     }
 }
 

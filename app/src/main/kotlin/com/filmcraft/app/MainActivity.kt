@@ -146,8 +146,8 @@ private fun CameraPermissionGate(onGranted: (Boolean) -> Unit, content: @Composa
         Modifier.fillMaxSize().background(FcColors.Ink).padding(32.dp),
         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("FilmCraft needs the camera", style = FcType.Title)
-        Text("Photos are processed on this device and saved to Pictures/FilmCraft.", style = FcType.Caption, modifier = Modifier.padding(top = 8.dp))
+        Text("Noira needs the camera", style = FcType.Title)
+        Text("Photos are processed on this device and saved to Pictures/Noira.", style = FcType.Caption, modifier = Modifier.padding(top = 8.dp))
         if (asked) Text("ALLOW CAMERA", style = FcType.Label.copy(color = FcColors.Amber),
             modifier = Modifier.padding(top = 24.dp).clickable { launcher.launch(Manifest.permission.CAMERA) })
     }

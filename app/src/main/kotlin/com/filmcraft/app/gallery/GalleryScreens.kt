@@ -100,7 +100,7 @@ fun GalleryScreen(vm: GalleryViewModel, onBack: () -> Unit, onOpen: (Uri) -> Uni
         val list = items
         when {
             list == null -> Text("Loading…", style = FcType.Caption, modifier = Modifier.padding(16.dp))
-            list.isEmpty() -> Text("No FilmCraft photos yet.", style = FcType.Caption, modifier = Modifier.padding(16.dp))
+            list.isEmpty() -> Text("No Noira photos yet.", style = FcType.Caption, modifier = Modifier.padding(16.dp))
             else -> LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(list, key = { it.key.toString() }) { item ->
                     val thumb by produceState<Bitmap?>(null, item.key) { value = vm.repo.thumbnail(item.key, 360) }

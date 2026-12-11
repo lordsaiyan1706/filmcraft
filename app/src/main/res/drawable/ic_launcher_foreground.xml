@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Noira mark (original): a lens ring holding a half-lit disc, light against shadow, with a single amber
+  dot. Drawn on the 108 dp adaptive-icon grid; everything stays inside the 66 dp safe circle.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Lens ring -->
+    <path android:strokeColor="#EDE8DF" android:strokeWidth="2.4" android:fillColor="#00000000"
+        android:pathData="M54,33 A21,21 0 1,1 53.99,33 Z" />
+    <!-- Lit half of the disc (light from the upper left) -->
+    <path android:fillColor="#EDE8DF"
+        android:pathData="M65.667,42.333 A16.5,16.5 0 0,0 42.333,65.667 Z" />
+    <!-- Accent -->
+    <path android:fillColor="#E8A33D"
+        android:pathData="M74,34 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+</vector>

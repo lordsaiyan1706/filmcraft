@@ -1,6 +1,6 @@
-# FilmCraft — Architecture
+# Noira — Architecture
 
-FilmCraft is a native Android stills camera for the Samsung Galaxy S25 Ultra (and other Camera2
+Noira is a native Android stills camera for the Samsung Galaxy S25 Ultra (and other Camera2
 devices) with an original, parametric colour engine. Its film looks are *inspired* approximations
 built from first principles; nothing here is derived from, or claims to reproduce, any
 manufacturer's proprietary processing.
@@ -149,7 +149,7 @@ newest frame and drops older ones; captures run on their own EGL context.
 YUV_420_888 at the largest 4:3 size → plane copy honouring row/pixel strides → GPU pass 1
 YUV→RGB (full-range BT.601, the JFIF convention Camera2 YUV follows) into RGBA16F → pass 2
 rotation/mirror + `finish()` (LUT tetrahedral + sharpen + grain + dither) → readback → JPEG with
-EXIF (exposure, lens, recipe in UserComment) → MediaStore `Pictures/FilmCraft`. Optional:
+EXIF (exposure, lens, recipe in UserComment) → MediaStore `Pictures/Noira`. Optional:
 unprocessed copy of the *same frame* (`_original`), and DNG from the RAW stream via `DngCreator`.
 
 ## 5. Capture parameter planning
@@ -259,7 +259,7 @@ The reference chain (`RawQuad`, `BurstMerge.mergeChannels`, `RawDevelop.developM
 **Night.** Samsung exposes a NIGHT Camera2 extension. In Night mode the camera is opened as a
 `CameraExtensionSession` (preview + YUV still sizes from `CameraExtensionCharacteristics`); only
 the extension's available request keys are sent; the still is the vendor's multi-frame night
-result as YUV, which FilmCraft finishes with the recipe LUT/grain exactly like any capture.
+result as YUV, which Noira finishes with the recipe LUT/grain exactly like any capture.
 RAW, manual exposure, HDR/ZSL, DR underexposure and flash are off in Night (an extension session
 does not offer them). Processing progress is shown when the camera reports it (Android 14+).
 
@@ -285,7 +285,7 @@ never modified, and deletion always goes through Android's own confirmation.
 
 ## 6. Standard Android vs custom
 
-| Area | Standard (platform) | Custom (FilmCraft) |
+| Area | Standard (platform) | Custom (Noira) |
 |---|---|---|
 | Sensor readout, demosaic, AE/AF/AWB, NR | Camera2 / Samsung ISP | — |
 | Colour rendering, tone, film looks | — | parametric engine + LUT |
@@ -321,4 +321,4 @@ never modified, and deletion always goes through Android's own confirmation.
 | 5 | Recipe editor with live preview (fast 33³ LUT while dragging, 65³ when idle and for every photo), hold-to-compare, user library (favourites, duplicate, rename, delete), `.fcrecipe` import/export, disk LUT cache, recipe noise-reduction mapped to HAL modes | done (host-tested; device check pending) |
 | 6 | Multi-frame HDR/noise merge (beta): zero-shutter-lag ring, sharpest reference, tile alignment, robust GPU merge, recipe-aware local tone mapping; RAW-domain merge when RAW development is on | done (host-tested; device check pending) |
 | 7 | In-app gallery: grid, photo view with before/after wipe, re-render with another recipe (live preview, saved as a new `_rN` file with the original's EXIF), share/open/delete (system-confirmed); app-private sources with a size budget | done (host-tested; device check pending) |
-| 8 | Night extension (vendor multi-frame result + FilmCraft look), Display P3 wide colour (capture, engine, RAW matrix, JPEG ICC, gallery). 10-bit HLG deferred (see below). 200 MP not exposed on S25U — dropped | done (host-tested; device check pending) |
+| 8 | Night extension (vendor multi-frame result + Noira look), Display P3 wide colour (capture, engine, RAW matrix, JPEG ICC, gallery). 10-bit HLG deferred (see below). 200 MP not exposed on S25U — dropped | done (host-tested; device check pending) |
