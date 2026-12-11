@@ -39,6 +39,21 @@ import com.filmcraft.app.gallery.PhotoScreen
 import android.net.Uri
 import com.filmcraft.app.recipes.RecipeLibraryScreen
 import com.filmcraft.app.validation.ValidationScreen
+import com.filmcraft.app.onboarding.OnboardingScreen
+import com.filmcraft.storage.SettingsRepository
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import javax.inject.Inject
 import com.filmcraft.design.FcColors
 import com.filmcraft.design.FcType
 import com.filmcraft.design.FilmCraftTheme
@@ -53,39 +68,42 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Decides the first screen from persisted settings (introduction until completed once). */
+@HiltViewModel
+class StartViewModel @Inject constructor(settings: SettingsRepository) : ViewModel() {
+    val onboardingDone: StateFlow<Boolean?> = settings.settings.map { it.onboardingDone }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+}
+
 @Composable
 private fun App() {
-    val context = LocalContext.current
-    var granted by remember {
-        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
-    }
-    var asked by remember { mutableStateOf(false) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it; asked = true }
-    LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
+    val start: StartViewModel = hiltViewModel()
+    val done by start.onboardingDone.collectAsStateWithLifecycle()
+    // Settings load in a few ms; until then show the camera's ink so nothing flashes.
+    val decided = done ?: run { Box(Modifier.fillMaxSize().background(FcColors.Ink)); return }
 
     val nav = rememberNavController()
     // One camera ViewModel shared by camera and settings so settings changes apply immediately.
     val cameraVm: CameraViewModel = hiltViewModel()
-    LaunchedEffect(granted) { cameraVm.onPermission(granted) }
+    val fade = tween<Float>(380)
 
-    if (!granted) {
-        Column(
-            Modifier.fillMaxSize().background(FcColors.Ink).padding(32.dp),
-            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text("FilmCraft needs the camera", style = FcType.Title)
-            Text("Photos are processed on this device and saved to Pictures/FilmCraft.", style = FcType.Caption, modifier = Modifier.padding(top = 8.dp))
-            if (asked) Text("ALLOW CAMERA", style = FcType.Label.copy(color = FcColors.Amber),
-                modifier = Modifier.padding(top = 24.dp).clickable { launcher.launch(Manifest.permission.CAMERA) })
+    NavHost(
+        nav, startDestination = remember { if (decided) "camera" else "onboarding" },
+        enterTransition = { fadeIn(fade) }, exitTransition = { fadeOut(fade) },
+        popEnterTransition = { fadeIn(fade) }, popExitTransition = { fadeOut(fade) },
+    ) {
+        composable("onboarding") {
+            OnboardingScreen(hiltViewModel(), onFinished = {
+                nav.navigate("camera") { popUpTo("onboarding") { inclusive = true }; launchSingleTop = true }
+            })
         }
-        return
-    }
-    NavHost(nav, startDestination = "camera") {
         composable("camera") {
-            CameraScreen(
-                cameraVm, onOpenSettings = { nav.navigate("settings") }, onOpenLibrary = { nav.navigate("library") },
-                onOpenGallery = { uri -> if (uri != null) nav.navigate("photo/${Uri.encode(uri.toString())}") else nav.navigate("gallery") },
-            )
+            CameraPermissionGate(onGranted = { cameraVm.onPermission(it) }) {
+                CameraScreen(
+                    cameraVm, onOpenSettings = { nav.navigate("settings") }, onOpenLibrary = { nav.navigate("library") },
+                    onOpenGallery = { uri -> if (uri != null) nav.navigate("photo/${Uri.encode(uri.toString())}") else nav.navigate("gallery") },
+                )
+            }
         }
         composable("gallery") {
             GalleryScreen(hiltViewModel(), onBack = { nav.popBackStack() }, onOpen = { uri -> nav.navigate("photo/${Uri.encode(uri.toString())}") })
@@ -99,9 +117,38 @@ private fun App() {
             RecipeLibraryScreen(cameraVm, onBack = { nav.popBackStack() }, onEdit = { id -> cameraVm.startEditing(id); nav.popBackStack() })
         }
         composable("settings") {
-            SettingsScreen(cameraVm, onBack = { nav.popBackStack() }, onAudit = { nav.navigate("audit") }, onValidation = { nav.navigate("validation") })
+            SettingsScreen(
+                cameraVm, onBack = { nav.popBackStack() }, onAudit = { nav.navigate("audit") }, onValidation = { nav.navigate("validation") },
+                onShowIntroduction = {
+                    cameraVm.updateSettings { it.copy(onboardingDone = false) }
+                    nav.navigate("onboarding") { popUpTo("camera") { inclusive = true } }
+                },
+            )
         }
         composable("validation") { ValidationScreen(hiltViewModel(), onBack = { nav.popBackStack() }) }
         composable("audit") { AuditScreen(hiltViewModel(), onBack = { nav.popBackStack() }) }
+    }
+}
+
+/** Asks for the camera when the camera is first shown (not before the introduction). */
+@Composable
+private fun CameraPermissionGate(onGranted: (Boolean) -> Unit, content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    var granted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    }
+    var asked by remember { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it; asked = true }
+    LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
+    LaunchedEffect(granted) { onGranted(granted) }
+    if (granted) { content(); return }
+    Column(
+        Modifier.fillMaxSize().background(FcColors.Ink).padding(32.dp),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("FilmCraft needs the camera", style = FcType.Title)
+        Text("Photos are processed on this device and saved to Pictures/FilmCraft.", style = FcType.Caption, modifier = Modifier.padding(top = 8.dp))
+        if (asked) Text("ALLOW CAMERA", style = FcType.Label.copy(color = FcColors.Amber),
+            modifier = Modifier.padding(top = 24.dp).clickable { launcher.launch(Manifest.permission.CAMERA) })
     }
 }

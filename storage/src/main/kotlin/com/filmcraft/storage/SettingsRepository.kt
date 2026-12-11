@@ -17,6 +17,8 @@ import javax.inject.Singleton
 enum class GridMode { OFF, THIRDS, GOLDEN, CROSSHAIR }
 
 data class AppSettings(
+    /** First-launch introduction completed (or skipped). */
+    val onboardingDone: Boolean = false,
     val activeRecipeId: String = "builtin.standard",
     val grid: GridMode = GridMode.THIRDS,
     val histogram: Boolean = true,
@@ -52,6 +54,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 class SettingsRepository @Inject constructor(private val context: Context) {
     private object K {
         val recipe = stringPreferencesKey("active_recipe")
+        val onboarding = booleanPreferencesKey("onboarding_done")
         val grid = stringPreferencesKey("grid")
         val histogram = booleanPreferencesKey("histogram")
         val peaking = booleanPreferencesKey("peaking")
@@ -76,6 +79,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
         val d = AppSettings()
         AppSettings(
+            onboardingDone = p[K.onboarding] ?: d.onboardingDone,
             activeRecipeId = p[K.recipe] ?: d.activeRecipeId,
             grid = p[K.grid]?.let { runCatching { GridMode.valueOf(it) }.getOrNull() } ?: d.grid,
             histogram = p[K.histogram] ?: d.histogram,
@@ -102,6 +106,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         context.dataStore.edit { p ->
             val cur = AppSettings(
+                onboardingDone = p[K.onboarding] ?: false,
                 activeRecipeId = p[K.recipe] ?: AppSettings().activeRecipeId,
                 grid = p[K.grid]?.let { runCatching { GridMode.valueOf(it) }.getOrNull() } ?: AppSettings().grid,
                 histogram = p[K.histogram] ?: true, focusPeaking = p[K.peaking] ?: false, zebra = p[K.zebra] ?: false,
@@ -115,6 +120,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
             )
             val n = transform(cur)
             p[K.recipe] = n.activeRecipeId
+            p[K.onboarding] = n.onboardingDone
             p[K.grid] = n.grid.name
             p[K.histogram] = n.histogram
             p[K.peaking] = n.focusPeaking
