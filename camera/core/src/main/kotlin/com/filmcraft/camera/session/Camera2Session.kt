@@ -80,7 +80,8 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
 
     /** Zero-shutter-lag ring (multi-frame HDR): full-res frames streamed while framing. */
     private val ring = ZslRing<Image>(ZSL_CAPACITY) { runCatching { it.close() } }
-    @Volatile private var zslEnabled = false
+    @Volatile private var zslMode = ZslMode.OFF
+    private val zslEnabled: Boolean get() = zslMode != ZslMode.OFF
 
     /** Physical sensor the streams are bound to (forced lens), and its characteristics. */
     @Volatile private var physicalId: String? = null
@@ -123,11 +124,15 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
      * Turns the zero-shutter-lag stream on or off. While on, full-resolution frames are streamed
      * into [ring] (every other frame) so multi-frame shots need no burst after the press.
      */
-    fun setZsl(enabled: Boolean) {
-        if (enabled == zslEnabled) return
-        zslEnabled = enabled
+    fun setZsl(enabled: Boolean) = setZsl(if (enabled) ZslMode.YUV else ZslMode.OFF)
+
+    /** Chooses what the zero-shutter-lag ring holds (RAW requires a configured RAW stream). */
+    fun setZsl(mode: ZslMode) {
+        val effective = if (mode == ZslMode.RAW && rawReader == null) ZslMode.YUV else mode
+        if (effective == zslMode) return
+        zslMode = effective
         handler.post {
-            if (!enabled) ring.clear()
+            ring.clear()
             plan?.let { startRepeating(it) }
             redrain()
         }
@@ -178,6 +183,49 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             appliedDrStops = stillPlan.appliedDrStops,
         )
         BurstCapture(copies, meta, SystemClock.elapsedRealtime() - t0)
+    }
+
+    /** Current ring content (the VM uses it to pick the merge path). */
+    val currentZslMode: ZslMode get() = zslMode
+
+    /**
+     * RAW counterpart of [captureZsl]: takes up to [frames] mergeable RAW frames from the ring and
+     * extracts each with its own capture result (levels, gains, matrix, noise, shading).
+     * Returns null when fewer than two frames are usable.
+     */
+    suspend fun captureZslRaw(
+        stillPlan: RequestPlan, frames: Int, rotationDegrees: Int, lensLabel: String, equivalentFocal: Float?,
+    ): RawBurstCapture? = mutex.withLock {
+        val t0 = SystemClock.elapsedRealtime()
+        val s = spec ?: return@withLock null
+        if (zslMode != ZslMode.RAW) return@withLock null
+        val picked = ring.takeNewest(frames).filter { it.second.result is TotalCaptureResult }
+        val ch = physicalCharacteristics ?: characteristics
+        if (picked.size < 2 || ch == null) {
+            picked.forEach { runCatching { it.first.close() } }
+            return@withLock null
+        }
+        val extracted = try {
+            kotlinx.coroutines.coroutineScope {
+                picked.map { (img, m) ->
+                    async(Dispatchers.Default) { RawExtractor.extract(img, rawResult(m.result as TotalCaptureResult), ch) }
+                }.map { it.await() }
+            }
+        } finally {
+            picked.forEach { runCatching { it.first.close() } }
+            redrain()
+        }
+        val frames2 = extracted.mapNotNull { (it as? RawExtractor.Result.Ok)?.frame }
+        if (frames2.size < 2) return@withLock null
+        val (_, m) = picked.first()
+        val meta = CaptureMetadata(
+            timestampNs = 0, wallTimeMs = System.currentTimeMillis(), cameraId = s.lens.openCameraId, physicalId = m.physicalId,
+            lensLabel = lensLabel, iso = m.iso, exposureTimeNs = m.exposureNs, focalLengthMm = m.focalLengthMm,
+            equivalentFocalMm = equivalentFocal, aperture = m.aperture, focusDistance = m.focusDistance, flashFired = false,
+            rotationDegrees = rotationDegrees, mirror = s.module.facing == com.filmcraft.camera.capabilities.Facing.FRONT,
+            appliedDrStops = stillPlan.appliedDrStops,
+        )
+        RawBurstCapture(frames2, meta, SystemClock.elapsedRealtime() - t0)
     }
 
     /** Updates the repeating request. Cheap: no session reconfiguration. */
@@ -255,8 +303,8 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                 false
             }
             if (ok) {
-                yuvR?.setOnImageAvailableListener({ r -> drain(r) { img -> if (zslEnabled) ring.putFrame(img.timestamp, img) else pendingImages.put(img.timestamp, img) } }, handler)
-                rawR?.setOnImageAvailableListener({ r -> drain(r) { img -> pendingRaw.put(img.timestamp, img) } }, handler)
+                yuvR?.setOnImageAvailableListener({ r -> drain(r, ::routeYuv) }, handler)
+                rawR?.setOnImageAvailableListener({ r -> drain(r, ::routeRaw) }, handler)
                 yuvReader = yuvR; rawReader = rawR
                 physicalId = a.physicalId
                 physicalCharacteristics = a.physicalId?.let { runCatching { manager.getCameraCharacteristics(it) }.getOrNull() }
@@ -296,13 +344,14 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
             b.addTarget(s.previewSurface)
             RequestApplier.apply(b, p)
-            val yuvR = yuvReader
-            if (zslEnabled && yuvR != null) {
+            val ringTarget = when (zslMode) { ZslMode.YUV -> yuvReader?.surface; ZslMode.RAW -> rawReader?.surface; ZslMode.OFF -> null }
+            if (ringTarget != null) {
                 // Preview every frame, full-resolution frames into the ring every other frame.
                 val z = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
                 z.addTarget(s.previewSurface)
-                z.addTarget(yuvR.surface)
+                z.addTarget(ringTarget)
                 RequestApplier.apply(z, p)
+                if (zslMode == ZslMode.RAW) z.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
                 if ("ZERO_SHUTTER_LAG" in s.module.noiseReductionModes) z.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_ZERO_SHUTTER_LAG)
                 if ("ZERO_SHUTTER_LAG" in s.module.edgeModes) z.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_ZERO_SHUTTER_LAG)
                 z.setTag(ZSL_TAG)
@@ -349,6 +398,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                             iso, t, result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION) ?: 0, result.get(CaptureResult.CONTROL_ZOOM_RATIO),
                             result.get(CaptureResult.LENS_FOCUS_DISTANCE), result.get(CaptureResult.LENS_APERTURE), result.get(CaptureResult.LENS_FOCAL_LENGTH),
                             runCatching { result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) }.getOrNull(),
+                            result = if (zslMode == ZslMode.RAW) result else null,
                         ),
                     )
                 }
@@ -396,10 +446,10 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             val ses = session ?: error("Session not configured")
             val yuvR = yuvReader ?: error("Still stream not available")
             val rawR = if (saveDng || rawData) rawReader else null
-            val resumeZsl = zslEnabled
-            if (resumeZsl) {
+            val resumeZsl = zslMode
+            if (resumeZsl != ZslMode.OFF) {
                 // The still must not land in the ZSL ring.
-                zslEnabled = false
+                zslMode = ZslMode.OFF
                 handler.post { ring.clear(); plan?.let { startRepeating(it) } }
             }
             try {
@@ -488,7 +538,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             )
             CapturedStill(frame, dng, meta, SystemClock.elapsedRealtime() - t0, raw, rawNote)
             } finally {
-                if (resumeZsl) { zslEnabled = true; handler.post { plan?.let { startRepeating(it) } } }
+                if (resumeZsl != ZslMode.OFF) { zslMode = resumeZsl; handler.post { plan?.let { startRepeating(it) } } }
             }
         }
 
@@ -521,9 +571,12 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
 
     /** Re-checks the readers after images were released (runs on the camera thread). */
     private fun redrain() = handler.post {
-        yuvReader?.let { r -> drain(r) { img -> if (zslEnabled) ring.putFrame(img.timestamp, img) else pendingImages.put(img.timestamp, img) } }
-        rawReader?.let { r -> drain(r) { img -> pendingRaw.put(img.timestamp, img) } }
+        yuvReader?.let { r -> drain(r, ::routeYuv) }
+        rawReader?.let { r -> drain(r, ::routeRaw) }
     }
+
+    private fun routeYuv(img: Image) { if (zslMode == ZslMode.YUV) ring.putFrame(img.timestamp, img) else pendingImages.put(img.timestamp, img) }
+    private fun routeRaw(img: Image) { if (zslMode == ZslMode.RAW) ring.putFrame(img.timestamp, img) else pendingRaw.put(img.timestamp, img) }
 
     private fun writeDng(image: Image, result: CaptureResult, rotation: Int): ByteArray {
         // A forced lens's RAW must be described by that sensor's characteristics (colour matrices,
@@ -587,7 +640,8 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         private const val ZSL_CAPACITY = 6
         private const val YUV_MAX_IMAGES = ZSL_CAPACITY + 4
         private const val ZSL_TAG = "filmcraft.zsl"
-        private const val RAW_MAX_IMAGES = 2
+        /** RAW ring frames plus buffers in flight (RAW ZSL); 2 suffice otherwise but the stream is shared. */
+        private const val RAW_MAX_IMAGES = ZSL_CAPACITY + 4
         private const val LIVE_EVERY_N_FRAMES = 2
         private const val CAPTURE_TIMEOUT_MS = 5_000L
         private const val PRECAPTURE_TIMEOUT_MS = 1_500L

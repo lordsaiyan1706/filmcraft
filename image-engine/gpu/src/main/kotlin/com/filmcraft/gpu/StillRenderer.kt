@@ -61,6 +61,18 @@ class StillRenderer {
     /** State of the burst merge in progress (GL thread only). */
     private class Merge(val w: Int, val h: Int, val ref: Int, var acc: Int, var accFbo: Int, var spare: Int, var spareFbo: Int, var frames: Int)
     private var merge: Merge? = null
+
+    /** RAW burst merge state: half-resolution quad textures (GL thread only). */
+    private class RawMerge(
+        val w0: Int, val h0: Int, val meta: RawMetadata, val ref: Int,
+        var acc: Int, var wsum: Int, var fbo: Int, var spareAcc: Int, var spareW: Int, var spareFbo: Int, var frames: Int,
+    )
+    private var rawMerge: RawMerge? = null
+    private var quadPack = 0
+    private var quadInit = 0
+    private var quadAdd = 0
+    private var quadResolve = 0
+    private var quadUnpack = 0
     private var look: ShaderLibrary.LookUniforms? = null
     private var lutTex = 0
     private var uploadedLut: Lut3D? = null
@@ -307,39 +319,7 @@ class StillRenderer {
         Gl.deleteFramebuffer(mergedFbo)
         mergeRelease()
 
-        var image = merged
-        if (lift > 0 || hold > 0) {
-            val cw = (w + LocalTone.CELL - 1) / LocalTone.CELL; val ch = (h + LocalTone.CELL - 1) / LocalTone.CELL
-            val cellsTex = Gl.texture2D(GLES30.GL_RGBA8, cw, ch, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null, GLES30.GL_NEAREST)
-            val cellsFbo = Gl.framebuffer(cellsTex)
-            GLES30.glViewport(0, 0, cw, ch)
-            GLES30.glUseProgram(toneCells)
-            bindTex(0, merged); GLES30.glUniform1i(GLES30.glGetUniformLocation(toneCells, "uImg"), 0)
-            GLES30.glUniform2i(GLES30.glGetUniformLocation(toneCells, "uSize"), w, h)
-            Gl.drawQuad()
-            val buf = ByteBuffer.allocateDirect(cw * ch * 4).order(ByteOrder.nativeOrder())
-            GLES30.glReadPixels(0, 0, cw, ch, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
-            Gl.deleteFramebuffer(cellsFbo); Gl.deleteTexture(cellsTex)
-            val cells = FloatArray(cw * ch) { i ->
-                val hi = buf.get(i * 4).toInt() and 0xFF; val lo = buf.get(i * 4 + 1).toInt() and 0xFF
-                ((hi * 256 + lo) / 65535.0 * 18.0 - 16.0).toFloat()
-            }
-            val grid = LocalTone.grid(cells, cw, ch, lift, hold)
-            val gridData = ByteBuffer.allocateDirect(cw * ch * 2 * 2).order(ByteOrder.nativeOrder())
-            for (i in 0 until cw * ch) { gridData.putShort(HalfFloat.fromFloat(grid.base[i])); gridData.putShort(HalfFloat.fromFloat(grid.gainEv[i])) }
-            gridData.position(0)
-            val gridTex = Gl.texture2D(GLES30.GL_RG16F, cw, ch, GLES30.GL_RG, GLES30.GL_HALF_FLOAT, gridData, GLES30.GL_NEAREST)
-            val toned = Gl.texture2D(GLES30.GL_RGBA16F, w, h, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null, GLES30.GL_NEAREST)
-            val tonedFbo = Gl.framebuffer(toned)
-            GLES30.glViewport(0, 0, w, h)
-            GLES30.glUseProgram(toneApply)
-            bindTex(0, merged); GLES30.glUniform1i(GLES30.glGetUniformLocation(toneApply, "uImg"), 0)
-            bindTex(1, gridTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(toneApply, "uGrid"), 1)
-            GLES30.glUniform2i(GLES30.glGetUniformLocation(toneApply, "uGridSize"), cw, ch)
-            drawInBands(w, h)
-            Gl.deleteFramebuffer(tonedFbo); Gl.deleteTexture(gridTex); Gl.deleteTexture(merged)
-            image = toned
-        }
+        val image = if (lift > 0 || hold > 0) localTone(merged, w, h, lift, hold) else merged
         val rotated = rotation == 90 || rotation == 270
         val outW = if (rotated) h else w
         val outH = if (rotated) w else h
@@ -349,6 +329,203 @@ class StillRenderer {
         Gl.checkError("merge")
         val readback = processed.second + (original?.second ?: 0)
         StillOutput(processed.first, original?.first, SystemClock.elapsedRealtime() - t0 - readback, readback)
+    }
+
+    /**
+     * Local tone mapping of a display-referred RGBA16F texture: cell grid on the GPU, gain grid on
+     * the CPU (LocalTone), joint-bilateral apply on the GPU. Returns a new texture; deletes [src].
+     */
+    private fun localTone(src: Int, w: Int, h: Int, lift: Double, hold: Double): Int {
+        if (toneCells == 0) {
+            toneCells = Gl.program(VERTEX, MergeShaders.CELLS)
+            toneApply = Gl.program(VERTEX, MergeShaders.APPLY)
+        }
+        val cw = (w + LocalTone.CELL - 1) / LocalTone.CELL; val ch = (h + LocalTone.CELL - 1) / LocalTone.CELL
+        val cellsTex = Gl.texture2D(GLES30.GL_RGBA8, cw, ch, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null, GLES30.GL_NEAREST)
+        val cellsFbo = Gl.framebuffer(cellsTex)
+        GLES30.glViewport(0, 0, cw, ch)
+        GLES30.glUseProgram(toneCells)
+        bindTex(0, src); GLES30.glUniform1i(GLES30.glGetUniformLocation(toneCells, "uImg"), 0)
+        GLES30.glUniform2i(GLES30.glGetUniformLocation(toneCells, "uSize"), w, h)
+        Gl.drawQuad()
+        val buf = ByteBuffer.allocateDirect(cw * ch * 4).order(ByteOrder.nativeOrder())
+        GLES30.glReadPixels(0, 0, cw, ch, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
+        Gl.deleteFramebuffer(cellsFbo); Gl.deleteTexture(cellsTex)
+        val cells = FloatArray(cw * ch) { i ->
+            val hi = buf.get(i * 4).toInt() and 0xFF; val lo = buf.get(i * 4 + 1).toInt() and 0xFF
+            ((hi * 256 + lo) / 65535.0 * 18.0 - 16.0).toFloat()
+        }
+        val grid = LocalTone.grid(cells, cw, ch, lift, hold)
+        val gridData = ByteBuffer.allocateDirect(cw * ch * 2 * 2).order(ByteOrder.nativeOrder())
+        for (i in 0 until cw * ch) { gridData.putShort(HalfFloat.fromFloat(grid.base[i])); gridData.putShort(HalfFloat.fromFloat(grid.gainEv[i])) }
+        gridData.position(0)
+        val gridTex = Gl.texture2D(GLES30.GL_RG16F, cw, ch, GLES30.GL_RG, GLES30.GL_HALF_FLOAT, gridData, GLES30.GL_NEAREST)
+        val toned = Gl.texture2D(GLES30.GL_RGBA16F, w, h, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null, GLES30.GL_NEAREST)
+        val tonedFbo = Gl.framebuffer(toned)
+        GLES30.glViewport(0, 0, w, h)
+        GLES30.glUseProgram(toneApply)
+        bindTex(0, src); GLES30.glUniform1i(GLES30.glGetUniformLocation(toneApply, "uImg"), 0)
+        bindTex(1, gridTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(toneApply, "uGrid"), 1)
+        GLES30.glUniform2i(GLES30.glGetUniformLocation(toneApply, "uGridSize"), cw, ch)
+        drawInBands(w, h)
+        Gl.deleteFramebuffer(tonedFbo); Gl.deleteTexture(gridTex); Gl.deleteTexture(src)
+        return toned
+    }
+
+    // ------------------------------------------------------------------ RAW burst merge
+
+    private fun ensureRawPrograms() {
+        if (rawNormalize == 0) {
+            rawNormalize = Gl.program(VERTEX, RawShaders.NORMALIZE)
+            rawDemosaic = Gl.program(VERTEX, RawShaders.DEMOSAIC)
+            rawDenoise = Gl.program(VERTEX, RawShaders.DENOISE)
+            rawCurve = Gl.program(VERTEX, RawShaders.CURVE)
+        }
+        if (quadPack == 0) {
+            quadPack = Gl.program(VERTEX, MergeShaders.QUAD_PACK)
+            quadInit = Gl.program(VERTEX, MergeShaders.QUAD_INIT)
+            quadAdd = Gl.program(VERTEX, MergeShaders.QUAD_ADD)
+            quadResolve = Gl.program(VERTEX, MergeShaders.QUAD_RESOLVE)
+            quadUnpack = Gl.program(VERTEX, MergeShaders.QUAD_UNPACK)
+        }
+    }
+
+    /** Framebuffer writing to two textures at once (merge sums and weights). */
+    private fun fbo2(a: Int, b: Int): Int {
+        val f = IntArray(1)
+        GLES30.glGenFramebuffers(1, f, 0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, f[0])
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, a, 0)
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT1, GLES30.GL_TEXTURE_2D, b, 0)
+        GLES30.glDrawBuffers(2, intArrayOf(GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_COLOR_ATTACHMENT1), 0)
+        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+        check(status == GLES30.GL_FRAMEBUFFER_COMPLETE) { "Merge framebuffer incomplete: 0x${Integer.toHexString(status)}" }
+        return f[0]
+    }
+
+    /** RAW frame -> quad texture (RGBA16F, half resolution, levels applied). [filter] for sampling. */
+    private fun packQuad(input: RawInput, filter: Int): Int {
+        val m = input.meta
+        val w = m.width; val h = m.height
+        require(input.data.size == w * h) { "RAW data ${input.data.size} != ${w}x$h" }
+        val rawTex = Gl.texture2D(
+            GLES30.GL_R16UI, w, h, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT,
+            ByteBuffer.allocateDirect(w * h * 2).order(ByteOrder.nativeOrder()).also { it.asShortBuffer().put(input.data) }, GLES30.GL_NEAREST,
+        )
+        val quad = Gl.texture2D(GLES30.GL_RGBA16F, w / 2, h / 2, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null, filter)
+        val fbo = Gl.framebuffer(quad)
+        GLES30.glViewport(0, 0, w / 2, h / 2)
+        GLES30.glUseProgram(quadPack)
+        bindTex(0, rawTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(quadPack, "uRaw"), 0)
+        GLES30.glUniform4f(GLES30.glGetUniformLocation(quadPack, "uBlack"), m.black[0], m.black[1], m.black[2], m.black[3])
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(quadPack, "uWhite"), m.white)
+        Gl.drawQuad()
+        Gl.deleteTexture(rawTex); Gl.deleteFramebuffer(fbo)
+        return quad
+    }
+
+    /** Starts a RAW merge; [ref]'s metadata (gains, matrix, noise, shading) develops the result. */
+    suspend fun rawMergeBegin(ref: RawInput) = gl {
+        ensureGl()
+        check(halfFloatTarget) { "RAW merge needs half-float render targets" }
+        ensureRawPrograms()
+        rawMergeRelease()
+        val w0 = ref.meta.width / 2; val h0 = ref.meta.height / 2
+        require(ref.meta.width <= maxTexture && ref.meta.height <= maxTexture)
+        val refQuad = packQuad(ref, GLES30.GL_NEAREST)
+        val (fmt, type) = if (floatTarget) GLES30.GL_RGBA32F to GLES30.GL_FLOAT else GLES30.GL_RGBA16F to GLES30.GL_HALF_FLOAT
+        fun tex() = Gl.texture2D(fmt, w0, h0, GLES30.GL_RGBA, type, null, GLES30.GL_NEAREST)
+        val acc = tex(); val wsum = tex(); val spareAcc = tex(); val spareW = tex()
+        val fbo = fbo2(acc, wsum); val spareFbo = fbo2(spareAcc, spareW)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+        GLES30.glViewport(0, 0, w0, h0)
+        GLES30.glUseProgram(quadInit)
+        bindTex(0, refQuad); GLES30.glUniform1i(GLES30.glGetUniformLocation(quadInit, "uRef"), 0)
+        Gl.drawQuad()
+        rawMerge = RawMerge(w0, h0, ref.meta, refQuad, acc, wsum, fbo, spareAcc, spareW, spareFbo, 1)
+    }
+
+    /** Adds a frame; [field] in quad units (BurstMerge.toQuadUnits). */
+    suspend fun rawMergeAdd(frame: RawInput, field: AlignmentField) = gl {
+        val m = rawMerge ?: error("rawMergeBegin not called")
+        require(frame.meta.width / 2 == m.w0 && frame.meta.height / 2 == m.h0) { "Burst frame size changed" }
+        val alt = packQuad(frame, GLES30.GL_LINEAR)
+        val half = ByteBuffer.allocateDirect(field.tilesX * field.tilesY * 2 * 2).order(ByteOrder.nativeOrder())
+        for (i in 0 until field.tilesX * field.tilesY) { half.putShort(HalfFloat.fromFloat(field.dx[i])); half.putShort(HalfFloat.fromFloat(field.dy[i])) }
+        half.position(0)
+        val fieldTex = Gl.texture2D(GLES30.GL_RG16F, field.tilesX, field.tilesY, GLES30.GL_RG, GLES30.GL_HALF_FLOAT, half, GLES30.GL_LINEAR)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, m.spareFbo)
+        GLES30.glViewport(0, 0, m.w0, m.h0)
+        GLES30.glUseProgram(quadAdd)
+        bindTex(0, m.ref); GLES30.glUniform1i(GLES30.glGetUniformLocation(quadAdd, "uRef"), 0)
+        bindTex(1, alt); GLES30.glUniform1i(GLES30.glGetUniformLocation(quadAdd, "uAlt"), 1)
+        bindTex(2, m.acc); GLES30.glUniform1i(GLES30.glGetUniformLocation(quadAdd, "uAcc"), 2)
+        bindTex(3, m.wsum); GLES30.glUniform1i(GLES30.glGetUniformLocation(quadAdd, "uW"), 3)
+        bindTex(4, fieldTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(quadAdd, "uField"), 4)
+        GLES30.glUniform2i(GLES30.glGetUniformLocation(quadAdd, "uSize"), m.w0, m.h0)
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(quadAdd, "uTiles"), field.tilesX.toFloat(), field.tilesY.toFloat())
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(quadAdd, "uTile"), field.tile.toFloat())
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(quadAdd, "uSigma"), field.noiseSigma.toFloat())
+        drawInBands(m.w0, m.h0)
+        Gl.deleteTexture(alt); Gl.deleteTexture(fieldTex)
+        val a = m.acc; val w = m.wsum; val f = m.fbo
+        m.acc = m.spareAcc; m.wsum = m.spareW; m.fbo = m.spareFbo
+        m.spareAcc = a; m.spareW = w; m.spareFbo = f
+        m.frames++
+    }
+
+    /**
+     * Resolves the RAW merge and develops it once: shading + white balance, demosaic, colour,
+     * noise reduction with the noise model divided by [effectiveFrames], exposure + base curve,
+     * local tone mapping ([lift]/[hold]), then the common finish.
+     */
+    suspend fun rawMergeFinish(
+        gain: Double, dn: DenoiseParams, effectiveFrames: Double, lift: Double, hold: Double,
+        lut: Lut3D, spatial: SpatialParams, rotation: Int, mirror: Boolean, seed: Int, alsoOriginal: Boolean,
+    ): StillOutput = gl {
+        val rm = rawMerge ?: error("rawMergeBegin not called")
+        val t0 = SystemClock.elapsedRealtime()
+        if (uploadedLut !== lut) { lutTex = Gl.uploadLut(lutTex, lut); uploadedLut = lut }
+        val m = rm.meta
+        val w = m.width; val h = m.height
+        // Resolve.
+        val merged = Gl.texture2D(GLES30.GL_RGBA16F, rm.w0, rm.h0, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null, GLES30.GL_NEAREST)
+        val mFbo = Gl.framebuffer(merged)
+        GLES30.glViewport(0, 0, rm.w0, rm.h0)
+        GLES30.glUseProgram(quadResolve)
+        bindTex(0, rm.acc); GLES30.glUniform1i(GLES30.glGetUniformLocation(quadResolve, "uAcc"), 0)
+        bindTex(1, rm.wsum); GLES30.glUniform1i(GLES30.glGetUniformLocation(quadResolve, "uW"), 1)
+        Gl.drawQuad()
+        Gl.deleteFramebuffer(mFbo)
+        rawMergeRelease()
+        // Unpack to a full-resolution mosaic with shading and white balance.
+        val shading = m.shading ?: LensShadingMap.flat()
+        val lscHalf = ByteBuffer.allocateDirect(shading.gains.size * 2).order(ByteOrder.nativeOrder())
+        shading.gains.forEach { lscHalf.putShort(HalfFloat.fromFloat(it)) }
+        lscHalf.position(0)
+        val lscTex = Gl.texture2D(GLES30.GL_RGBA16F, shading.cols, shading.rows, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, lscHalf, GLES30.GL_LINEAR)
+        val nTex = Gl.texture2D(GLES30.GL_R16F, w, h, GLES30.GL_RED, GLES30.GL_HALF_FLOAT, null, GLES30.GL_NEAREST)
+        val nFbo = Gl.framebuffer(nTex)
+        GLES30.glViewport(0, 0, w, h)
+        GLES30.glUseProgram(quadUnpack)
+        bindTex(0, merged); GLES30.glUniform1i(GLES30.glGetUniformLocation(quadUnpack, "uQuad"), 0)
+        GLES30.glUniform2i(GLES30.glGetUniformLocation(quadUnpack, "uSize"), w, h)
+        GLES30.glUniform4i(GLES30.glGetUniformLocation(quadUnpack, "uCfa"), m.cfa.channels[0], m.cfa.channels[1], m.cfa.channels[2], m.cfa.channels[3])
+        bindTex(1, lscTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(quadUnpack, "uLsc"), 1)
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(quadUnpack, "uLscSize"), shading.cols.toFloat(), shading.rows.toFloat())
+        GLES30.glUniform4f(GLES30.glGetUniformLocation(quadUnpack, "uWb"), m.wbGains[0], m.wbGains[1], m.wbGains[2], m.wbGains[3])
+        Gl.drawQuad()
+        Gl.deleteFramebuffer(nFbo); Gl.deleteTexture(merged)
+        rawDevelop(nTex, lscTex, shading, m, gain, dn, 1.0 / effectiveFrames.coerceAtLeast(1.0), lift, hold, lut, spatial, rotation, mirror, seed, alsoOriginal, t0)
+    }
+
+    suspend fun rawMergeCancel() = gl { rawMergeRelease() }
+
+    private fun rawMergeRelease() {
+        val m = rawMerge ?: return
+        listOf(m.ref, m.acc, m.wsum, m.spareAcc, m.spareW).forEach { Gl.deleteTexture(it) }
+        Gl.deleteFramebuffer(m.fbo); Gl.deleteFramebuffer(m.spareFbo)
+        rawMerge = null
     }
 
     /** Frees an unfinished merge (e.g. capture failed). */
@@ -436,10 +613,31 @@ class StillRenderer {
         Gl.drawQuad()
         Gl.deleteTexture(rawTex); Gl.deleteFramebuffer(nFbo)
 
+        return rawDevelop(nTex, lscTex, shading, m, gain, dn, 1.0, 0.0, 0.0, lut, spatial, rotation, mirror, seed, alsoOriginal, t0)
+    }
+
+    /**
+     * RAW development from a normalised mosaic texture ([nTex], R16F, gains applied): demosaic,
+     * highlights, colour matrix, noise reduction (noise model scaled by [noiseScale]), exposure +
+     * base curve, optional local tone mapping, then the common finish. Deletes [nTex] and [lscTex].
+     */
+    private fun rawDevelop(
+        nTex: Int, lscTex: Int, shading: LensShadingMap, m: RawMetadata, gain: Double, dn: DenoiseParams, noiseScale: Double,
+        lift: Double, hold: Double, lut: Lut3D, spatial: SpatialParams, rotation: Int, mirror: Boolean, seed: Int, alsoOriginal: Boolean, t0: Long,
+    ): StillOutput {
+        val w = m.width; val h = m.height
+        fun target(internal: Int, format: Int): Pair<Int, Int> {
+            val t = Gl.texture2D(internal, w, h, format, GLES30.GL_HALF_FLOAT, null, GLES30.GL_NEAREST)
+            return t to Gl.framebuffer(t)
+        }
+        GLES30.glViewport(0, 0, w, h)
         // 2. demosaic + highlights + colour matrix
         val (linTex, linFbo) = target(GLES30.GL_RGBA16F, GLES30.GL_RGBA)
         GLES30.glUseProgram(rawDemosaic)
-        commonCfa(rawDemosaic)
+        GLES30.glUniform2i(GLES30.glGetUniformLocation(rawDemosaic, "uSize"), w, h)
+        GLES30.glUniform4i(GLES30.glGetUniformLocation(rawDemosaic, "uCfa"), m.cfa.channels[0], m.cfa.channels[1], m.cfa.channels[2], m.cfa.channels[3])
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(rawDemosaic, "uLscSize"), shading.cols.toFloat(), shading.rows.toFloat())
+        bindTex(1, lscTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(rawDemosaic, "uLsc"), 1)
         bindTex(0, nTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(rawDemosaic, "uN"), 0)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(rawDemosaic, "uMinWb"), m.minWbGain)
         GLES30.glUniformMatrix3fv(GLES30.glGetUniformLocation(rawDemosaic, "uCcm"), 1, true, m.ccm.toFloatArray(), 0)
@@ -451,20 +649,21 @@ class StillRenderer {
         GLES30.glUseProgram(rawDenoise)
         bindTex(0, linTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(rawDenoise, "uLin"), 0)
         GLES30.glUniform2i(GLES30.glGetUniformLocation(rawDenoise, "uSize"), w, h)
-        GLES30.glUniform1f(GLES30.glGetUniformLocation(rawDenoise, "uS"), (m.noise?.meanS ?: RawDevelop.DEFAULT_S).toFloat())
-        GLES30.glUniform1f(GLES30.glGetUniformLocation(rawDenoise, "uO"), (m.noise?.meanO ?: RawDevelop.DEFAULT_O).toFloat())
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(rawDenoise, "uS"), ((m.noise?.meanS ?: RawDevelop.DEFAULT_S) * noiseScale).toFloat())
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(rawDenoise, "uO"), ((m.noise?.meanO ?: RawDevelop.DEFAULT_O) * noiseScale).toFloat())
         GLES30.glUniform1f(GLES30.glGetUniformLocation(rawDenoise, "uLuma"), dn.luma.toFloat())
         GLES30.glUniform1f(GLES30.glGetUniformLocation(rawDenoise, "uChroma"), dn.chroma.toFloat())
         drawInBands(w, h)
         Gl.deleteTexture(linTex); Gl.deleteFramebuffer(denFbo)
 
         // 4. exposure + base curve -> display-referred
-        val (dispTex, dispFbo) = target(GLES30.GL_RGBA16F, GLES30.GL_RGBA)
+        val (dispTex0, dispFbo) = target(GLES30.GL_RGBA16F, GLES30.GL_RGBA)
         GLES30.glUseProgram(rawCurve)
         bindTex(0, denTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(rawCurve, "uLin"), 0)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(rawCurve, "uGain"), gain.toFloat())
         Gl.drawQuad()
-        Gl.deleteTexture(denTex)
+        Gl.deleteTexture(denTex); Gl.deleteFramebuffer(dispFbo)
+        val dispTex = if (lift > 0 || hold > 0) localTone(dispTex0, w, h, lift, hold) else dispTex0
 
         // 5. same finish as YUV stills
         val rotated = rotation == 90 || rotation == 270
@@ -472,7 +671,7 @@ class StillRenderer {
         val outH = if (rotated) w else h
         val processed = finishPass(dispTex, w, h, outW, outH, rotation, mirror, spatial, lut, seed, original = false)
         val original = if (alsoOriginal) finishPass(dispTex, w, h, outW, outH, rotation, mirror, spatial, lut, seed, original = true) else null
-        Gl.deleteFramebuffer(dispFbo); Gl.deleteTexture(dispTex)
+        Gl.deleteTexture(dispTex)
         Gl.checkError("raw")
         val total = SystemClock.elapsedRealtime() - t0
         val readback = processed.second + (original?.second ?: 0)

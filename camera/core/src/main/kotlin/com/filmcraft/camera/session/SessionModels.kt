@@ -104,3 +104,9 @@ class CapturedStill(
 
 /** Frames of a merge burst (first = reference) and the reference frame's metadata. */
 class BurstCapture(val frames: List<YuvFrame>, val metadata: CaptureMetadata, val acquisitionMs: Long)
+
+/** Zero-shutter-lag stream content: none, camera-processed YUV, or RAW (for RAW-domain merging). */
+enum class ZslMode { OFF, YUV, RAW }
+
+/** RAW frames of a merge burst (first = newest), each with its own development metadata. */
+class RawBurstCapture(val frames: List<RawFrame>, val metadata: CaptureMetadata, val acquisitionMs: Long)

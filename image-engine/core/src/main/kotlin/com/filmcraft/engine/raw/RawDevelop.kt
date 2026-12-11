@@ -41,6 +41,30 @@ object RawDevelop {
         return out
     }
 
+    /** Lens shading and white balance on an already level-normalised mosaic (merged RAW), in place. */
+    fun applyGains(levels: DoubleArray, m: RawMetadata) {
+        val w = m.width; val h = m.height
+        for (y in 0 until h) for (x in 0 until w) {
+            val gi = m.cfa.gainIndex(x, y)
+            val lsc = m.shading?.gain(gi, x.toDouble(), y.toDouble(), w, h) ?: 1.0
+            levels[y * w + x] *= lsc * m.wbGains[gi]
+        }
+    }
+
+    /**
+     * Develops a merged burst ([levels]: normalised mosaic, no gains). Noise reduction uses the
+     * sensor noise model divided by [effectiveFrames] (averaging N frames divides variance by N).
+     */
+    fun developMerged(levels: DoubleArray, m: RawMetadata, gain: Double, effectiveFrames: Double, dn: DenoiseParams = DenoiseParams()): DoubleArray {
+        val n = levels.copyOf().also { applyGains(it, m) }
+        val rgb = demosaic(n, m.width, m.height, m.cfa)
+        toLinearSrgb(rgb, m)
+        val f = effectiveFrames.coerceAtLeast(1.0)
+        val den = denoise(rgb, m.width, m.height, (m.noise?.meanS ?: DEFAULT_S) / f, (m.noise?.meanO ?: DEFAULT_O) / f, dn)
+        render(den, gain)
+        return den
+    }
+
     /** Malvar-He-Cutler demosaic. Returns interleaved RGB (3 * w * h). */
     fun demosaic(n: DoubleArray, w: Int, h: Int, cfa: CfaPattern): DoubleArray {
         val out = DoubleArray(w * h * 3)

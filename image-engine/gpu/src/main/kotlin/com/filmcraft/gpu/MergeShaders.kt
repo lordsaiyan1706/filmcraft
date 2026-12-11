@@ -102,4 +102,91 @@ void main() {
     o = vec4(enc(clamp(lin(c.r) * gain, 0.0, 1.0)), enc(clamp(lin(c.g) * gain, 0.0, 1.0)), enc(clamp(lin(c.b) * gain, 0.0, 1.0)), 1.0);
 }
 """
+
+    // ------------------------------------------------------------------ RAW (Bayer quad) merge
+
+    /** R16UI mosaic -> RGBA16F quads (one 2x2 CFA tile per texel), black-subtracted, /range. */
+    val QUAD_PACK = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp usampler2D;\n" + """
+uniform usampler2D uRaw;
+uniform vec4 uBlack;
+uniform float uWhite;
+out vec4 o;
+void main() {
+    ivec2 q = ivec2(gl_FragCoord.xy) * 2;
+    vec4 v = vec4(
+        float(texelFetch(uRaw, q, 0).r), float(texelFetch(uRaw, q + ivec2(1, 0), 0).r),
+        float(texelFetch(uRaw, q + ivec2(0, 1), 0).r), float(texelFetch(uRaw, q + ivec2(1, 1), 0).r));
+    o = (v - uBlack) / (vec4(uWhite) - uBlack);
+}
+"""
+
+    /** acc = ref, weight = 1 (two render targets). */
+    val QUAD_INIT = HEADER + """
+uniform sampler2D uRef;
+layout(location = 0) out vec4 acc;
+layout(location = 1) out vec4 wsum;
+void main() { acc = texelFetch(uRef, ivec2(gl_FragCoord.xy), 0); wsum = vec4(1.0); }
+"""
+
+    /** Same robust weighting as ADD, with luma = mean of the 4 CFA samples. */
+    val QUAD_ADD = HEADER + """
+uniform sampler2D uRef;
+uniform sampler2D uAlt;     // bilinear in quad space (keeps CFA planes separate)
+uniform sampler2D uAcc;
+uniform sampler2D uW;
+uniform sampler2D uField;
+uniform ivec2 uSize;
+uniform vec2 uTiles;
+uniform float uTile;
+uniform float uSigma;
+layout(location = 0) out vec4 acc;
+layout(location = 1) out vec4 wsum;
+float luma(vec4 c) { return dot(c, vec4(0.25)); }
+vec4 alt(vec2 p) { return texture(uAlt, (p + 0.5) / vec2(uSize)); }
+void main() {
+    ivec2 ip = ivec2(gl_FragCoord.xy);
+    vec2 p = vec2(ip);
+    vec2 u = clamp((p + 0.5) / uTile - 0.5, vec2(0.0), uTiles - 1.0);
+    vec2 d = texture(uField, (u + 0.5) / uTiles).rg;
+    vec2 q = p + d;
+    float refL = 0.0; float altL = 0.0;
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+        refL += luma(texelFetch(uRef, clamp(ip + ivec2(i, j), ivec2(0), uSize - 1), 0));
+        altL += luma(alt(q + vec2(float(i), float(j))));
+    }
+    refL /= 9.0; altL /= 9.0;
+    float t = ${BurstMerge.K_T} * uSigma / 3.0 * 1.4142135623730951;
+    float e = max(abs(altL - refL) - t, 0.0);
+    float w = exp(-e * e / (2.0 * t * t));
+    acc = texelFetch(uAcc, ip, 0) + w * alt(q);
+    wsum = texelFetch(uW, ip, 0) + vec4(w);
+}
+"""
+
+    val QUAD_RESOLVE = HEADER + """
+uniform sampler2D uAcc;
+uniform sampler2D uW;
+out vec4 o;
+void main() { ivec2 ip = ivec2(gl_FragCoord.xy); o = texelFetch(uAcc, ip, 0) / max(texelFetch(uW, ip, 0).r, 1e-6); }
+"""
+
+    /** Quads -> full-resolution normalised mosaic (R16F) with lens shading and white balance. */
+    val QUAD_UNPACK = HEADER + """
+uniform sampler2D uQuad;
+uniform ivec2 uSize;
+uniform ivec4 uCfa;
+uniform sampler2D uLsc;
+uniform vec2 uLscSize;
+uniform vec4 uWb;
+out vec4 o;
+int gainIdx(ivec2 p) { int c = uCfa[(p.y & 1) * 2 + (p.x & 1)]; if (c == 0) return 0; if (c == 2) return 3; return (p.y & 1) == 0 ? 1 : 2; }
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec4 qv = texelFetch(uQuad, p / 2, 0);
+    float v = qv[(p.y & 1) * 2 + (p.x & 1)];
+    vec2 uv = ((vec2(p) / vec2(max(uSize - 1, ivec2(1)))) * (uLscSize - 1.0) + 0.5) / uLscSize;
+    int gi = gainIdx(p);
+    o = vec4(v * texture(uLsc, uv)[gi] * uWb[gi], 0.0, 0.0, 1.0);
+}
+"""
 }

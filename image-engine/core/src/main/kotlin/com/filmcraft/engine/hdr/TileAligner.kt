@@ -50,6 +50,26 @@ class TileAligner(private val threads: Int = 4) {
         return Pyramid(levels, w, h)
     }
 
+    /**
+     * Pyramid from an already half-resolution grey image (e.g. RAW 2x2 tiles, see RawQuad.gray).
+     * Fields from it are in full-resolution pixels of the mosaic, like [pyramid].
+     */
+    fun pyramidFromLevel0(l0: FloatArray, w0: Int, h0: Int): Pyramid {
+        val levels = arrayListOf(Level(w0, h0, l0, 2))
+        repeat(2) {
+            val p = levels.last()
+            val nw = p.w / 4; val nh = p.h / 4
+            val a = FloatArray(nw * nh)
+            for (y in 0 until nh) for (x in 0 until nw) {
+                var s = 0f
+                for (j in 0 until 4) for (i in 0 until 4) s += p.px[(4 * y + j) * p.w + 4 * x + i]
+                a[y * nw + x] = s / 16f
+            }
+            levels += Level(nw, nh, a, p.scale * 4)
+        }
+        return Pyramid(levels, w0 * 2, h0 * 2)
+    }
+
     fun align(ref: Pyramid, alt: Pyramid): AlignmentField {
         val l0 = ref.levels[0]
         val tileL0 = TILE

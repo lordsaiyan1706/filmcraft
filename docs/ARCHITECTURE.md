@@ -235,6 +235,26 @@ Image buffers: the YUV reader holds ring frames plus 4 buffers for the camera; i
 every callback and after every release, so a full reader never loses a frame (this was the cause
 of the "Timed out waiting for 5000 ms" captures in 0.7.0's post-press burst).
 
+### RAW-domain HDR (0.9.0, beta) — merge before development
+With HDR on **and** "Develop photos from RAW" on, the zero-lag ring holds RAW_SENSOR frames (each
+with its own capture result; lens-shading maps requested) instead of camera-processed YUV. On
+the shutter:
+
+1. Each frame becomes a half-resolution grey image of its 2x2 CFA tiles (`RawQuad.grayFromMosaic`);
+   `FrameSelector` picks the sharpest recent one as reference; `TileAligner` aligns the others.
+2. The GPU packs every frame into **quads** — one RGBA16F texel per 2x2 CFA tile, levels applied —
+   and merges them with the same robust weights as the YUV merge (luma = mean of the 4 CFA
+   samples). Each colour plane is merged separately; nothing is demosaiced before the merge.
+3. The merged mosaic is developed **once** (shading, white balance, demosaic, the reference frame's
+   colour matrix, noise reduction with the noise model divided by the effective frame count,
+   exposure + base curve), local tone mapping holds highlights / lifts shadows per the recipe, and
+   the recipe LUT finishes it.
+4. Exposure: the developed median is matched to the median of the viewfinder's camera image
+   (measured before the look), the same brightness reference the single-shot RAW path uses.
+
+The reference chain (`RawQuad`, `BurstMerge.mergeChannels`, `RawDevelop.developMerged`,
+`LocalTone`) is checked against the GPU in the self-test ("RAW HDR merge").
+
 ### Gallery and re-rendering (phase 7)
 Every capture also keeps an app-private **source**: the same development (ISP or RAW) rendered
 without the recipe, JPEG q95, with its capture facts (`SourceStore`, budget 0/1/3 GB, oldest
@@ -280,6 +300,6 @@ never modified, and deletion always goes through Android's own confirmation.
 | 3 | On-device validation: self-test (GPU colour parity, rotation, DNG structure, measured fps benchmark, capture timing), instrumented GPU tests | done on S25U: colour + geometry PASS; DNG check and fps benchmark still to run |
 | 4 | RAW development (beta, opt-in): own demosaic, shading, WB, colour matrix, noise reduction, filmic base curve, exposure matched to the ISP frame; feeds the same engine/LUT | done (host-tested; device check pending). Display P3 output moved to phase 8 |
 | 5 | Recipe editor with live preview (fast 33³ LUT while dragging, 65³ when idle and for every photo), hold-to-compare, user library (favourites, duplicate, rename, delete), `.fcrecipe` import/export, disk LUT cache, recipe noise-reduction mapped to HAL modes | done (host-tested; device check pending) |
-| 6 | Multi-frame HDR/noise merge (beta): underexposed burst of identical frames, tile alignment, robust GPU merge, local tone mapping, lift via the engine's DR path | done on ISP frames (host-tested; device check pending). RAW-frame merging later |
+| 6 | Multi-frame HDR/noise merge (beta): zero-shutter-lag ring, sharpest reference, tile alignment, robust GPU merge, recipe-aware local tone mapping; RAW-domain merge when RAW development is on | done (host-tested; device check pending) |
 | 7 | In-app gallery: grid, photo view with before/after wipe, re-render with another recipe (live preview, saved as a new `_rN` file with the original's EXIF), share/open/delete (system-confirmed); app-private sources with a size budget | done (host-tested; device check pending) |
 | 8 | Night extension (exposed on S25U), 10-bit HLG capture for highlight headroom, Display P3 output. (200 MP: not exposed to apps on S25U — dropped) | |

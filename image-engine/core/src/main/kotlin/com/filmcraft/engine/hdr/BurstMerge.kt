@@ -75,4 +75,48 @@ object BurstMerge {
         }
         return out
     }
+
+    /**
+     * Merge of [channels]-channel images (e.g. RAW quads, 4 channels) with the luma used for
+     * robustness being the channel mean. Same weights and sampling as [merge].
+     */
+    fun mergeChannels(ref: DoubleArray, alts: List<Pair<DoubleArray, AlignmentField>>, w: Int, h: Int, channels: Int): DoubleArray {
+        fun lum(img: DoubleArray, i: Int): Double { var s = 0.0; for (c in 0 until channels) s += img[i * channels + c]; return s / channels }
+        fun sampleC(img: DoubleArray, x: Double, y: Double, c: Int): Double {
+            val xc = x.coerceIn(0.0, w - 1.0); val yc = y.coerceIn(0.0, h - 1.0)
+            val x0 = floor(xc).toInt().coerceAtMost(w - 2).coerceAtLeast(0); val y0 = floor(yc).toInt().coerceAtMost(h - 2).coerceAtLeast(0)
+            val fx = xc - x0; val fy = yc - y0
+            fun p(i: Int, j: Int) = img[(j * w + i) * channels + c]
+            return (p(x0, y0) * (1 - fx) + p(x0 + 1, y0) * fx) * (1 - fy) + (p(x0, y0 + 1) * (1 - fx) + p(x0 + 1, y0 + 1) * fx) * fy
+        }
+        val out = DoubleArray(w * h * channels)
+        for (y in 0 until h) for (x in 0 until w) {
+            val sums = DoubleArray(channels) { ref[(y * w + x) * channels + it] }
+            var sw = 1.0
+            var refL = 0.0
+            for (j in -1..1) for (i in -1..1) refL += lum(ref, (y + j).coerceIn(0, h - 1) * w + (x + i).coerceIn(0, w - 1))
+            refL /= 9
+            for ((img, f) in alts) {
+                val (dx, dy) = displacement(f, x.toDouble(), y.toDouble())
+                val ax = x + dx; val ay = y + dy
+                var altL = 0.0
+                for (j in -1..1) for (i in -1..1) {
+                    var l = 0.0
+                    for (c in 0 until channels) l += sampleC(img, ax + i, ay + j, c)
+                    altL += l / channels
+                }
+                altL /= 9
+                val wgt = weight(kotlin.math.abs(altL - refL), f.noiseSigma)
+                for (c in 0 until channels) sums[c] += wgt * sampleC(img, ax, ay, c)
+                sw += wgt
+            }
+            for (c in 0 until channels) out[(y * w + x) * channels + c] = sums[c] / sw
+        }
+        return out
+    }
+
+    /** Converts an aligner field (full-res mosaic pixels) to RAW quad units (half resolution). */
+    fun toQuadUnits(f: AlignmentField): AlignmentField = AlignmentField(
+        f.tilesX, f.tilesY, f.tile / 2, FloatArray(f.dx.size) { f.dx[it] / 2 }, FloatArray(f.dy.size) { f.dy[it] / 2 }, f.noiseSigma / 2,
+    )
 }

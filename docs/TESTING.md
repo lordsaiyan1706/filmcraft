@@ -90,6 +90,14 @@ The GPU checks also run as instrumented tests (no camera needed):
 4. Self-test: **HDR merge (GPU vs reference)** must PASS; **HDR (last photo)** lists what was
    merged (diagnostics only — the camera itself does not show frame counts).
 
+## RAW HDR checks (0.9.0, beta)
+1. Turn on **Develop photos from RAW (beta)** and set **HDR ON**. Shoot a high-contrast and a dim
+   scene; the shutter stays instant.
+2. Self-test: **RAW HDR merge (GPU vs reference)** must PASS; **HDR (last photo)** says "(RAW)",
+   how many RAW frames were merged and the exposure match.
+3. Compare against the same scene with HDR on but RAW development off (camera-frame HDR):
+   shadow noise, fine detail and highlight colour.
+
 ## Shutter feedback checks (0.8.4)
 1. Touch the shutter and hold: a light tick. Release: a crisp double tap in step with the sound,
    and the viewfinder blinks black.

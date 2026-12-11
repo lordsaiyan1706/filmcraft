@@ -25,6 +25,7 @@ import com.filmcraft.engine.raw.RawDevelop
 import com.filmcraft.engine.raw.RawMetadata
 import com.filmcraft.engine.raw.SyntheticRaw
 import com.filmcraft.engine.hdr.BurstMerge
+import com.filmcraft.engine.raw.RawQuad
 import com.filmcraft.engine.hdr.LocalTone
 import com.filmcraft.engine.hdr.TileAligner
 import kotlin.math.roundToInt
@@ -64,7 +65,7 @@ class SelfTest(
         step("colour parity") { gpuParity() }
         step("geometry") { listOf(gpuGeometry()) }
         step("RAW development") { listOf(rawParity()) + lastRawCapture() }
-        step("HDR merge") { listOf(hdrParity()) + lastHdrCapture() }
+        step("HDR merge") { listOf(hdrParity(), rawHdrParity()) + lastHdrCapture() }
         step("LUT bake") { listOf(lutBakeTiming()) }
         step("DNG") { latestDng() }
         step("performance") { benchmarks() }
@@ -255,6 +256,64 @@ class SelfTest(
             "4 frames, align + robust merge + local tone, 8-bit levels: mean %.2f, p99 %.2f, max %.2f (limits 1 / 3 / 8); noise estimate %.4f; %d ms".format(
                 mean, p99, mx, fields.first().noiseSigma, ms,
             ),
+            mapOf("mean" to mean, "p99" to p99, "max" to mx),
+        )
+    }
+
+    /**
+     * RAW-domain merge (quads) + development + local tone on the GPU vs the reference
+     * (BurstMerge.mergeChannels, RawDevelop.developMerged, LocalTone) on synthetic shifted, noisy
+     * GBRG frames. Alignment fields are computed once and shared.
+     */
+    suspend fun rawHdrParity(): CheckResult {
+        if (!still.supportsRaw()) return CheckResult("hdr.raw.parity", "RAW HDR merge (GPU vs reference)", CheckStatus.SKIPPED, "GPU lacks half-float render targets")
+        val w = 192; val h = 144
+        val noise = NoiseModel(DoubleArray(4) { 2e-4 }, DoubleArray(4) { 4e-6 })
+        val meta = RawMetadata(
+            w, h, CfaPattern.GBRG, floatArrayOf(64f, 64f, 64f, 64f), 1023f, floatArrayOf(2.05f, 1f, 1f, 1.62f),
+            com.filmcraft.engine.math.Mat3.of(1.62, -0.48, -0.14, -0.22, 1.47, -0.25, 0.04, -0.58, 1.54), noise,
+            LensShadingMap(5, 4, FloatArray(80) { i -> val cell = i / 4; val c = cell % 5; val r = cell / 5; (1.0 + 0.12 * ((c - 2) * (c - 2) + (r - 1.5) * (r - 1.5))).toFloat() }),
+        )
+        val base = SyntheticRaw.smoothScene(w + 8, h + 8)
+        fun frame(ox: Int, oy: Int, seed: Long): ShortArray {
+            val scene = DoubleArray(w * h * 3) { i -> val p = i / 3; val c = i % 3; base[(((p / w) + 4 + oy) * (w + 8) + (p % w) + 4 + ox) * 3 + c] }
+            val rnd = java.util.Random(seed)
+            return SyntheticRaw.mosaic(scene, meta).let { m -> ShortArray(m.size) { i -> (m[i] + rnd.nextGaussian() * 3.0).roundToInt().coerceIn(0, 1023).toShort() } }
+        }
+        val frames = listOf(frame(0, 0, 1), frame(2, -2, 2), frame(-2, 0, 3))
+        val w0 = w / 2; val h0 = h / 2
+        val aligner = TileAligner(2)
+        val grays = frames.map { RawQuad.grayFromMosaic(it, meta) }
+        val refPyr = aligner.pyramidFromLevel0(grays[0], w0, h0)
+        val fields = grays.drop(1).map { BurstMerge.toQuadUnits(aligner.align(refPyr, aligner.pyramidFromLevel0(it, w0, h0))) }
+        val gain = 1.3; val eff = 2.5; val lift = 0.25; val hold = 0.4
+        val expected = withContext(Dispatchers.Default) {
+            fun q(f: ShortArray) = RawQuad.fromMosaic(f, meta).let { a -> DoubleArray(a.size) { a[it].toDouble() } }
+            val merged = BurstMerge.mergeChannels(q(frames[0]), frames.drop(1).map(::q).zip(fields), w0, h0, 4)
+            val mosaic = RawQuad.toMosaic(FloatArray(merged.size) { merged[it].toFloat() }, w0, h0)
+            val dev = RawDevelop.developMerged(mosaic, meta, gain, eff)
+            val (cells, cw, ch) = LocalTone.cells(dev, w, h)
+            LocalTone.apply(dev, w, h, LocalTone.grid(cells, cw, ch, lift, hold))
+            dev
+        }
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        still.rawMergeBegin(RawInput(frames[0], meta))
+        frames.drop(1).zip(fields).forEach { (f, fld) -> still.rawMergeAdd(RawInput(f, meta), fld) }
+        val out = still.rawMergeFinish(gain, DenoiseParams(), eff, lift, hold, identityLut, noSpatial, 0, false, 1, alsoOriginal = false)
+        val ms = android.os.SystemClock.elapsedRealtime() - t0
+        val px = IntArray(w * h).also { out.processed.getPixels(it, 0, w, 0, 0, w, h) }
+        out.processed.recycle()
+        val errors = ArrayList<Double>()
+        for (y in 8 until h - 8) for (x in 8 until w - 8) {
+            val c = px[y * w + x]; val o = (y * w + x) * 3
+            errors += maxOf(abs(((c shr 16) and 0xFF) - expected[o] * 255), abs(((c shr 8) and 0xFF) - expected[o + 1] * 255), abs((c and 0xFF) - expected[o + 2] * 255))
+        }
+        errors.sort()
+        val mean = errors.average(); val p99 = errors[(errors.size - 1) * 99 / 100]; val mx = errors.last()
+        val pass = mean <= 1.0 && p99 <= 3.0 && mx <= 8.0
+        return CheckResult(
+            "hdr.raw.parity", "RAW HDR merge (GPU vs reference)", if (pass) CheckStatus.PASS else CheckStatus.FAIL,
+            "3 RAW frames, quad merge + development + local tone, 8-bit levels: mean %.2f, p99 %.2f, max %.2f (limits 1 / 3 / 8); %d ms".format(mean, p99, mx, ms),
             mapOf("mean" to mean, "p99" to p99, "max" to mx),
         )
     }

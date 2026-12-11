@@ -33,6 +33,25 @@ object FrameSelector {
         return if (n == 0) 0.0 else s / n
     }
 
+    /** As [sharpness] for a float grey image (e.g. RAW 2x2 tiles); values in 0..1 units. */
+    fun sharpness(gray: FloatArray, w: Int, h: Int, step: Int = 2): Double {
+        val x0 = maxOf(1, w / 10); val x1 = minOf(w - 2, w - w / 10)
+        val y0 = maxOf(1, h / 10); val y1 = minOf(h - 2, h - h / 10)
+        fun p(x: Int, y: Int) = gray[y * w + x].toDouble()
+        var s = 0.0; var n = 0
+        var y = y0
+        while (y <= y1) {
+            var x = x0
+            while (x <= x1) {
+                val lap = 4 * p(x, y) - p(x - 1, y) - p(x + 1, y) - p(x, y - 1) - p(x, y + 1)
+                s += lap * lap; n++
+                x += step
+            }
+            y += step
+        }
+        return if (n == 0) 0.0 else s / n
+    }
+
     /**
      * Given sharpness per frame (newest first), returns the indices to merge with the reference
      * first, in newest-first order otherwise. At least two frames are kept when available.

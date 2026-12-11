@@ -12,6 +12,8 @@ data class FrameMeta(
     val aperture: Float?,
     val focalLengthMm: Float?,
     val physicalId: String?,
+    /** The frame's full capture result (RAW development needs its levels, gains and maps). */
+    val result: Any? = null,
 ) {
     /** Sensor exposure (ISO x time), the quantity that must match for frames to be merged. */
     val exposureProduct: Double get() = iso.toDouble() * exposureNs

@@ -232,7 +232,7 @@ class PreviewRenderer {
         }
     }
 
-    private fun bindCommon(crop: FloatArray, w: Int, h: Int, overlaysOn: Boolean) {
+    private fun bindCommon(crop: FloatArray, w: Int, h: Int, overlaysOn: Boolean, lutOff: Boolean = false) {
         GLES30.glUseProgram(program)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
@@ -253,7 +253,7 @@ class PreviewRenderer {
         GLES30.glUniform1f(uPeakThreshold, 0.11f)
         GLES30.glUniform1f(uTime, (SystemClock.elapsedRealtime() % 100_000) / 1000f)
         look.set(
-            spatial, if (lutSize > 2) ShaderLibrary.LUT_TRILINEAR else ShaderLibrary.LUT_OFF, lutSize, 1,
+            if (lutOff) SpatialParams() else spatial, if (lutSize > 2 && !lutOff) ShaderLibrary.LUT_TRILINEAR else ShaderLibrary.LUT_OFF, lutSize, 1,
             imageShortSide = min(w, h), seedValue = (frames * 2654435761L).toInt(), ditherLsb = 1f,
             enableGrain = overlaysOn,
         )
@@ -280,7 +280,29 @@ class PreviewRenderer {
             if (max(r, max(g, b)) <= 3) lo++
         }
         _histogram.value = Histogram(bins, hi.toFloat() / n, lo.toFloat() / n, n)
+
+        // Same frame without the look: the camera's own brightness (target for RAW exposure matching).
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, anaFbo)
+        bindCommon(crop, anaW, anaH, overlaysOn = false, lutOff = true)
+        Gl.drawQuad()
+        anaBuf.position(0)
+        GLES30.glReadPixels(0, 0, anaW, anaH, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, anaBuf)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        val lumaBins = IntArray(256)
+        for (i in 0 until n) {
+            val r = anaBuf.get(i * 4).toInt() and 0xFF
+            val g = anaBuf.get(i * 4 + 1).toInt() and 0xFF
+            val b = anaBuf.get(i * 4 + 2).toInt() and 0xFF
+            lumaBins[(r * 77 + g * 150 + b * 29) shr 8]++ // BT.601 luma, as in camera YUV
+        }
+        var acc = 0; var median = 0
+        for (v in 0..255) { acc += lumaBins[v]; if (acc * 2 >= n) { median = v; break } }
+        _cameraLumaMedian.value = median / 255f
     }
+
+    private val _cameraLumaMedian = MutableStateFlow<Float?>(null)
+    /** Median luma (0..1) of the camera's preview image before the look is applied. */
+    val cameraLumaMedian: StateFlow<Float?> = _cameraLumaMedian.asStateFlow()
 
     private fun readTimer(q: IntArray) {
         // Read the oldest query in the ring (non-blocking if available).

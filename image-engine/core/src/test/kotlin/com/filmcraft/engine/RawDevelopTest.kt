@@ -15,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.random.Random
 
@@ -125,5 +126,55 @@ class RawDevelopTest {
         val samples = RawDevelop.luminanceSamples(mosaic, m, 4)
         val expected = 0.2126 * 0.1 + 0.7152 * 0.3 + 0.0722 * 0.5
         samples.forEach { assertEquals(expected, it, 0.004) }
+    }
+}
+
+class RawBurstTest {
+    private val ccm = Mat3.of(1.6, -0.45, -0.15, -0.25, 1.5, -0.25, 0.05, -0.55, 1.5)
+    private fun meta(w: Int, h: Int) = RawMetadata(
+        w, h, CfaPattern.GBRG, floatArrayOf(64f, 64f, 64f, 64f), 1023f, floatArrayOf(2.0f, 1f, 1f, 1.7f), ccm,
+        NoiseModel(DoubleArray(4) { 2e-4 }, DoubleArray(4) { 4e-6 }),
+    )
+
+    @Test fun quadRoundTripKeepsCfaPhase() {
+        val w = 16; val h = 12
+        val m = meta(w, h)
+        val data = ShortArray(w * h) { (64 + it).toShort() }
+        val quad = com.filmcraft.engine.raw.RawQuad.fromMosaic(data, m)
+        val back = com.filmcraft.engine.raw.RawQuad.toMosaic(quad, w / 2, h / 2)
+        for (i in data.indices) assertEquals((data[i] - 64.0) / (1023 - 64), back[i], 1e-6)
+    }
+
+    /** Merged-then-developed equals developing the clean scene, far better than a single noisy frame. */
+    @Test fun mergeInQuadsBeforeDevelopingReducesNoise() {
+        val w = 384; val h = 288
+        val m = meta(w, h)
+        val scene = SyntheticRaw.smoothScene(w, h, detail = 0.2)
+        val clean = SyntheticRaw.mosaic(scene, m)
+        val rnd = java.util.Random(4)
+        fun noisy() = ShortArray(clean.size) { i -> (clean[i] + rnd.nextGaussian() * 6.0).roundToInt().coerceIn(0, 1023).toShort() }
+        val frames = List(6) { noisy() }
+        val quads = frames.map { com.filmcraft.engine.raw.RawQuad.fromMosaic(it, m) }
+        val w0 = w / 2; val h0 = h / 2
+        val al = com.filmcraft.engine.hdr.TileAligner(1)
+        val refP = al.pyramidFromLevel0(com.filmcraft.engine.raw.RawQuad.gray(quads[0], w0, h0), w0, h0)
+        val fields = quads.drop(1).map { q ->
+            com.filmcraft.engine.hdr.BurstMerge.toQuadUnits(al.align(refP, al.pyramidFromLevel0(com.filmcraft.engine.raw.RawQuad.gray(q, w0, h0), w0, h0)))
+        }
+        fields.forEach { f -> // static scene: typical displacement ~0
+            val e = f.dx.indices.map { maxOf(abs(f.dx[it]), abs(f.dy[it])) }.sorted()
+            assertTrue("median displacement ${e[e.size / 2]}", e[e.size / 2] < 0.3f)
+        }
+        fun d(q: FloatArray) = DoubleArray(q.size) { q[it].toDouble() }
+        val merged = com.filmcraft.engine.hdr.BurstMerge.mergeChannels(d(quads[0]), quads.drop(1).map(::d).zip(fields), w0, h0, 4)
+        val mosaicMerged = com.filmcraft.engine.raw.RawQuad.toMosaic(FloatArray(merged.size) { merged[it].toFloat() }, w0, h0)
+        val mosaicCleanLevels = com.filmcraft.engine.raw.RawQuad.toMosaic(com.filmcraft.engine.raw.RawQuad.fromMosaic(clean, m), w0, h0)
+        val mosaicSingle = com.filmcraft.engine.raw.RawQuad.toMosaic(com.filmcraft.engine.raw.RawQuad.fromMosaic(frames[0], m), w0, h0)
+        fun rms(a: DoubleArray) = sqrt(a.indices.sumOf { (a[it] - mosaicCleanLevels[it]).let { d -> d * d } } / a.size)
+        assertTrue("merged ${rms(mosaicMerged)} vs single ${rms(mosaicSingle)}", rms(mosaicMerged) < 0.55 * rms(mosaicSingle))
+        // Developing the merged mosaic works end to end.
+        val small = RawMetadata(32, 24, m.cfa, m.black, m.white, m.wbGains, m.ccm, m.noise)
+        val out = RawDevelop.developMerged(DoubleArray(32 * 24) { mosaicMerged[(it / 32) * w + it % 32] }, small, 1.0, 6.0)
+        assertTrue(out.all { it in 0.0..1.0 })
     }
 }
