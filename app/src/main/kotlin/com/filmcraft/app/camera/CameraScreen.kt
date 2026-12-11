@@ -87,7 +87,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
-fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary: () -> Unit, onOpenGallery: (android.net.Uri?) -> Unit) {
+fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary: () -> Unit, onOpenGallery: (android.net.Uri?) -> Unit, onOpenGuide: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val vf by vm.viewfinder.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -127,6 +127,15 @@ fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary:
                 enter = androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(240)) { it / 3 } + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200)),
                 exit = androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(200)) { it / 3 } + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)),
             ) { QuickPanel(vm, ui) }
+            // One-time suggestion to learn recipes, until opened or dismissed.
+            androidx.compose.animation.AnimatedVisibility(
+                visible = ui.settings.onboardingDone && !ui.settings.recipeGuideSeen && ui.editing == null && !quickOpen,
+                modifier = Modifier.align(Alignment.TopCenter),
+                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)),
+                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200)),
+            ) {
+                GuidePrompt(onOpen = onOpenGuide, onDismiss = { vm.updateSettings { it.copy(recipeGuideSeen = true) } })
+            }
         }
         val draft = ui.editing
         if (draft != null) {
@@ -520,5 +529,35 @@ private fun RecipeSheet(
                 }
             }
         }
+    }
+}
+
+/** Suggestion card: opens the recipe guide; ✕ dismisses it for good. */
+@Composable
+private fun GuidePrompt(onOpen: () -> Unit, onDismiss: () -> Unit) {
+    Row(
+        Modifier.padding(12.dp).fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(FcColors.Ink.copy(alpha = 0.92f))
+            .border(1.dp, FcColors.Line, RoundedCornerShape(18.dp))
+            .clickable(onClick = onOpen)
+            .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(6.dp).background(FcColors.Amber, CircleShape))
+                Spacer(Modifier.width(8.dp))
+                Text("RECIPE GUIDE", style = FcType.Mono.copy(color = FcColors.Muted))
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("See what each setting does, then make your own look", style = FcType.Body)
+        }
+        Text("→", style = FcType.Mono, modifier = Modifier.padding(horizontal = 8.dp))
+        Text(
+            "✕", style = FcType.Mono.copy(color = FcColors.Muted),
+            modifier = Modifier.clickable(onClick = onDismiss).padding(12.dp)
+                .semantics { contentDescription = "Dismiss recipe guide suggestion" },
+        )
     }
 }

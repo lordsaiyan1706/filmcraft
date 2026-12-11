@@ -101,7 +101,7 @@ fun RecipeRow(
 }
 
 @Composable
-fun RecipeLibraryScreen(vm: CameraViewModel, onBack: () -> Unit, onEdit: (String) -> Unit) {
+fun RecipeLibraryScreen(vm: CameraViewModel, onBack: () -> Unit, onEdit: (String) -> Unit, onGuide: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -128,6 +128,7 @@ fun RecipeLibraryScreen(vm: CameraViewModel, onBack: () -> Unit, onEdit: (String
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("‹", style = FcType.Title, modifier = Modifier.clickable(onClick = onBack).padding(end = 16.dp))
             Text("Recipes", style = FcType.Title, modifier = Modifier.weight(1f))
+            Text("GUIDE", style = FcType.Label.copy(color = FcColors.Amber), modifier = Modifier.clickable(onClick = onGuide).padding(8.dp))
             Text("IMPORT", style = FcType.Label.copy(color = FcColors.Amber),
                 modifier = Modifier.clickable { importer.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*")) }.padding(8.dp))
             val mine = ui.library.filter { RecipeOps.isEditable(it) }

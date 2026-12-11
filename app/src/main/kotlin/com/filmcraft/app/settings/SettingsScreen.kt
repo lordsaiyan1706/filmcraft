@@ -31,7 +31,7 @@ import com.filmcraft.design.FcType
 import com.filmcraft.storage.GridMode
 
 @Composable
-fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit, onValidation: () -> Unit, onShowIntroduction: () -> Unit) {
+fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit, onValidation: () -> Unit, onShowIntroduction: () -> Unit, onRecipeGuide: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val s = ui.settings
     val supports60 = ui.module?.let { com.filmcraft.camera.controls.RequestPlanner.supports60Fps(it) } ?: false
@@ -126,6 +126,7 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
         Link("Camera capability report", onAudit)
         Link("Validation self-test", onValidation)
         Section("ABOUT")
+        Link("Recipe guide", onRecipeGuide)
         Link("Show introduction again", onShowIntroduction)
         Text("Noira colour is an original engine. Film looks are inspired approximations and are not affiliated with any film or camera manufacturer.", style = FcType.Caption, modifier = Modifier.padding(top = 24.dp))
     }

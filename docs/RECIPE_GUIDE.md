@@ -1,0 +1,34 @@
+# Recipe guide
+
+A paged guide in the introduction's design (`app/…/guide/`), explaining what each recipe setting does.
+
+* **Where it opens:** the camera shows a one-time "Recipe guide" card after the introduction, until the
+  guide is opened or the card is dismissed (`AppSettings.recipeGuideSeen`). It is always available from
+  the recipe library (GUIDE) and Settings → About → Recipe guide.
+* **Pages:** recipes, film profile, dynamic range, highlights & shadows, colour, colour chrome, white
+  balance, grain & sharpness, then "Make your own." Its "Create a recipe" button opens a new recipe in
+  the editor over the live viewfinder, and "Browse all recipes" opens the library.
+* **Examples are real:** each example is a recipe (`RecipeGuideContent`) rendered from the bundled
+  photograph by the still renderer (`LookRenderer`, shared with the introduction), so it shows what the
+  setting does. With no bundled photograph, the engine-rendered colour chart is shown. Grain is shown as
+  a close crop so it can be seen at phone size.
+* **Dynamic range** is drawn rather than rendered: it changes capture exposure (DR200/DR400 underexpose
+  by one or two stops and the tone curve brings the mid-tones back), which a finished photograph cannot
+  show.
+* A unit test checks that every page's examples are valid recipes and visibly different from each other.
+
+## Built-in recipes inspired by community recipes
+
+Six built-ins (High Noon, Daily Bright, Summer Reel, Daylight Neg, Desert Motel, Neon Hours) take their
+direction from film-simulation recipes published for recent X-Trans VI cameras on Fuji X Weekly. Names
+and values are Noira's own:
+
+* Film simulations map to Noira profiles (bold chrome colour → Vivid, muted chrome → Reportage).
+* Grain: weak 0.3, strong 0.65; small 0.8, large 1.4.
+* Colour chrome and blue: weak 0.5, strong 1.0.
+* Tone, colour, sharpness and white-balance shifts keep their numbers.
+* Fluorescent white balance → 6500 K. Auto dynamic range → DR200. Exposure compensation is the low end
+  of the suggested range.
+* Clarity and the cameras' area-based dynamic-range modes have no equivalent and are left out.
+
+They are reinterpretations for this engine, not equivalents of any camera's output.

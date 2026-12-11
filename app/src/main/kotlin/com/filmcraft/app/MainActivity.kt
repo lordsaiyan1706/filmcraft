@@ -101,6 +101,7 @@ private fun App() {
             CameraPermissionGate(onGranted = { cameraVm.onPermission(it) }) {
                 CameraScreen(
                     cameraVm, onOpenSettings = { nav.navigate("settings") }, onOpenLibrary = { nav.navigate("library") },
+                    onOpenGuide = { nav.navigate("recipeguide") },
                     onOpenGallery = { uri -> if (uri != null) nav.navigate("photo/${Uri.encode(uri.toString())}") else nav.navigate("gallery") },
                 )
             }
@@ -114,11 +115,24 @@ private fun App() {
             })
         }
         composable("library") {
-            RecipeLibraryScreen(cameraVm, onBack = { nav.popBackStack() }, onEdit = { id -> cameraVm.startEditing(id); nav.popBackStack() })
+            RecipeLibraryScreen(
+                cameraVm, onBack = { nav.popBackStack() }, onEdit = { id -> cameraVm.startEditing(id); nav.popBackStack() },
+                onGuide = { nav.navigate("recipeguide") },
+            )
+        }
+        composable("recipeguide") {
+            com.filmcraft.app.guide.RecipeGuideScreen(
+                hiltViewModel(),
+                onClose = { nav.popBackStack() },
+                // A new recipe opens in the editor over the live viewfinder.
+                onCreate = { cameraVm.newRecipe(); nav.popBackStack("camera", inclusive = false) },
+                onBrowse = { nav.navigate("library") { popUpTo("camera") } },
+            )
         }
         composable("settings") {
             SettingsScreen(
                 cameraVm, onBack = { nav.popBackStack() }, onAudit = { nav.navigate("audit") }, onValidation = { nav.navigate("validation") },
+                onRecipeGuide = { nav.navigate("recipeguide") },
                 onShowIntroduction = {
                     cameraVm.updateSettings { it.copy(onboardingDone = false) }
                     nav.navigate("onboarding") { popUpTo("camera") { inclusive = true } }

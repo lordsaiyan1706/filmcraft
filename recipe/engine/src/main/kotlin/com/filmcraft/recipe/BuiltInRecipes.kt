@@ -92,7 +92,52 @@ object BuiltInRecipes {
         },
     )
 
-    val ALL: List<Recipe> = profileRecipes + curated
+    /**
+     * Looks in the spirit of popular in-camera film recipes (bold chrome colour, warm motion-picture
+     * stock, soft portrait negative, a very warm desert palette, night colour). Names and values are
+     * Noira's own: each setting is translated to this engine's controls, so the results are
+     * reinterpretations, not equivalents of any camera's output.
+     */
+    private val community = listOf(
+        builtIn("high_noon", "High Noon", "Bold, dense colour with strong chrome and crisp detail for bright scenes.", RecipeCategory.LANDSCAPE, listOf("saturated", "bold"), "vivid") {
+            copy(dynamicRange = DynamicRange.DR400, tone = ToneSettings(highlights = -1.0, shadows = -1.0),
+                color = ColorSettings(saturation = 2.0, colorChrome = 1.0),
+                whiteBalance = WhiteBalanceSettings(redShift = -2, blueShift = 2),
+                texture = TextureSettings(grainStrength = 0.3, grainSize = 0.8, sharpness = 1.0), exposureBias = 0.33)
+        },
+        builtIn("daily_bright", "Daily Bright", "A gentler bold-colour look for everyday scenes: warm in sun, cooler in shade.", RecipeCategory.EVERYDAY, listOf("versatile", "colourful"), "vivid") {
+            copy(dynamicRange = DynamicRange.DR200, tone = ToneSettings(highlights = -0.5, shadows = -0.5),
+                color = ColorSettings(saturation = 1.0, colorChrome = 0.5),
+                whiteBalance = WhiteBalanceSettings(redShift = -1),
+                texture = TextureSettings(grainStrength = 0.3, grainSize = 0.8, sharpness = -1.0))
+        },
+        builtIn("summer_reel", "Summer Reel", "Soft, warm and nostalgic, like motion-picture film through a warming filter.", RecipeCategory.CINEMATIC, listOf("warm", "nostalgic"), "vivid") {
+            copy(dynamicRange = DynamicRange.DR200, tone = ToneSettings(contrast = -1.0, rolloff = 0.8),
+                color = ColorSettings(saturation = -2.0),
+                whiteBalance = WhiteBalanceSettings(mode = WbMode.KELVIN, kelvin = 6500, redShift = -6, blueShift = 2),
+                texture = TextureSettings(grainStrength = 0.65, grainSize = 0.8, sharpness = -2.0), exposureBias = 0.67)
+        },
+        builtIn("daylight_neg", "Daylight Neg", "Soft, warm colour-negative palette for portraits in daylight.", RecipeCategory.PORTRAIT, listOf("negative", "skin", "warm"), "reportage") {
+            copy(dynamicRange = DynamicRange.DR200, tone = ToneSettings(contrast = -1.0),
+                color = ColorSettings(saturation = 0.0, colorChrome = 0.5, blueChrome = 0.5, skinProtection = 0.9),
+                whiteBalance = WhiteBalanceSettings(mode = WbMode.DAYLIGHT, redShift = 4, blueShift = -5),
+                texture = TextureSettings(grainStrength = 0.3, grainSize = 0.8, sharpness = -1.0), exposureBias = 0.33)
+        },
+        builtIn("desert_motel", "Desert Motel", "Very warm, saturated, storybook palette. Strong: use it selectively.", RecipeCategory.VINTAGE, listOf("warm", "saturated"), "reportage") {
+            copy(dynamicRange = DynamicRange.DR400, tone = ToneSettings(contrast = -1.0),
+                color = ColorSettings(saturation = 4.0, blueChrome = 0.5),
+                whiteBalance = WhiteBalanceSettings(mode = WbMode.KELVIN, kelvin = 4350, redShift = 6, blueShift = -8),
+                texture = TextureSettings(grainStrength = 0.3, grainSize = 0.8, sharpness = -2.0), exposureBias = 0.67)
+        },
+        builtIn("neon_hours", "Neon Hours", "Vibrant night colour under artificial light, with deep chrome and larger grain.", RecipeCategory.NIGHT, listOf("night", "city", "colourful"), "vivid") {
+            copy(dynamicRange = DynamicRange.DR200, tone = ToneSettings(highlights = -1.0, shadows = 0.5),
+                color = ColorSettings(saturation = 2.0, colorChrome = 1.0, blueChrome = 1.0),
+                whiteBalance = WhiteBalanceSettings(mode = WbMode.KELVIN, kelvin = 3200, redShift = -3, blueShift = 2),
+                texture = TextureSettings(grainStrength = 0.3, grainSize = 1.4, sharpness = -2.0))
+        },
+    )
+
+    val ALL: List<Recipe> = profileRecipes + curated + community
 
     fun byId(id: String): Recipe? = ALL.firstOrNull { it.id == id }
 }
