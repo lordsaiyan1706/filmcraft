@@ -13,12 +13,14 @@ number and a headline per page — no supporting paragraphs or marketing caption
 
 ## Imagery
 No stock or invented imagery is used. The photograph comes from, in order:
-1. **Curated photographs bundled with the build**: put your own JPEGs (taken with FilmCraft, unprocessed
-   sources work best) in `app/src/main/assets/onboarding/`; the first file in name order is used.
+1. **Photographs bundled with the build** in `app/src/main/assets/onboarding/` (name order, up to five).
+   The first is used on every page; on the welcome page all of them rotate, each in a different look.
+   Currently bundled: `01.jpg`, a street café photograph taken by the project owner (resized to 1280 px,
+   metadata stripped). Add more as `02.jpg`, `03.jpg`, … — only photographs you have the rights to.
 2. **The user's own photographs**: the newest unprocessed source FilmCraft kept for re-rendering
-   (app-private, Settings → Gallery). After an update, the introduction therefore shows the user's work.
-3. **No photograph** (fresh install): the colour checker rendered by the engine through each look, and
-   drawn camera graphics.
+   (app-private, Settings → Gallery); used only when no photograph is bundled.
+3. **No photograph**: the colour checker rendered by the engine through each look, and drawn camera
+   graphics.
 
 Every look is rendered by the real still renderer (`StillRenderer.renderBitmap`, same LUT, grain and
 finishing as captures), one at a time in the background, so the first page appears immediately.
