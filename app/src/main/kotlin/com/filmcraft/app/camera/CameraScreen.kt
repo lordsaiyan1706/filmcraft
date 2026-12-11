@@ -69,11 +69,15 @@ import com.filmcraft.engine.film.FilmProfiles
 import com.filmcraft.recipe.BuiltInRecipes
 import com.filmcraft.recipe.Recipe
 import com.filmcraft.recipe.RecipeCategory
+import com.filmcraft.app.recipes.RecipeEditorPanel
+import com.filmcraft.app.recipes.RecipeRow
+import com.filmcraft.app.recipes.RecipeSections
+import androidx.activity.compose.BackHandler
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
-fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit) {
+fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val vf by vm.viewfinder.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -105,22 +109,39 @@ fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit) {
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
             Viewfinder(vm, ui, vf)
         }
-        ControlDeck(vm, ui, vf, onGallery = {
-            ui.lastPhotoUri?.let { uri ->
-                val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                runCatching { context.startActivity(i) }
-            }
-        }, onRecipe = { showRecipes = true })
+        val draft = ui.editing
+        if (draft != null) {
+            BackHandler { vm.discardDraft() }
+            RecipeEditorPanel(
+                draft = draft, dirty = ui.editingDirty, warnings = ui.warnings,
+                onChange = vm::updateDraft, onSave = vm::saveDraft, onCancel = vm::discardDraft, onCompare = vm::setCompare,
+            )
+        } else {
+            ControlDeck(vm, ui, vf, onGallery = {
+                ui.lastPhotoUri?.let { uri ->
+                    val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    runCatching { context.startActivity(i) }
+                }
+            }, onRecipe = { showRecipes = true })
+        }
     }
-    if (showRecipes) RecipeSheet(ui.recipe, onSelect = { vm.selectRecipe(it.id); showRecipes = false }, onDismiss = { showRecipes = false })
+    if (showRecipes) RecipeSheet(
+        library = ui.library, active = ui.recipe,
+        onSelect = { vm.selectRecipe(it.id); showRecipes = false },
+        onEdit = { vm.startEditing(it.id); showRecipes = false },
+        onNew = { vm.newRecipe(); showRecipes = false },
+        onFavorite = { vm.toggleFavorite(it.id) },
+        onManage = { showRecipes = false; onOpenLibrary() },
+        onDismiss = { showRecipes = false },
+    )
 }
 
 @Composable
 private fun TopInfoBar(ui: CameraUiState, vf: ViewfinderInfo, onRecipe: () -> Unit, onSettings: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).clickable(onClick = onRecipe)) {
-            Text(ui.recipe?.name ?: "—", style = FcType.Title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val r = ui.recipe
+        Column(Modifier.weight(1f).clickable(enabled = ui.editing == null, onClick = onRecipe)) {
+            Text((ui.activeLook?.name ?: "—") + if (ui.editing != null) "  ✎" else "", style = FcType.Title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val r = ui.activeLook
             val wb = ui.wbPlan
             val wbText = when {
                 wb == null -> ""
@@ -217,6 +238,7 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderInf
 @Composable
 private fun StatusBadges(ui: CameraUiState, vf: ViewfinderInfo, modifier: Modifier) {
     val badges = buildList {
+        if (ui.compare) add("BEFORE (NO RECIPE)")
         if (ui.controls.aeLock) add("AE-L")
         if (ui.controls.awbLock) add("AWB-L")
         if (ui.processing > 0) add("SAVING ${ui.processing}")
@@ -332,26 +354,30 @@ private fun ManualDial(vm: CameraViewModel, ui: CameraUiState) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RecipeSheet(active: Recipe?, onSelect: (Recipe) -> Unit, onDismiss: () -> Unit) {
+private fun RecipeSheet(
+    library: List<Recipe>,
+    active: Recipe?,
+    onSelect: (Recipe) -> Unit,
+    onEdit: (Recipe) -> Unit,
+    onNew: () -> Unit,
+    onFavorite: (Recipe) -> Unit,
+    onManage: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = FcColors.Panel) {
-        val grouped = remember { BuiltInRecipes.ALL.groupBy { it.category } }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            Text("+ NEW", style = FcType.Label.copy(color = FcColors.Amber), modifier = Modifier.clickable(onClick = onNew).padding(vertical = 8.dp))
+            active?.let { a -> Text("EDIT CURRENT", style = FcType.Label.copy(color = FcColors.Amber), modifier = Modifier.clickable { onEdit(a) }.padding(vertical = 8.dp)) }
+            Spacer(Modifier.weight(1f))
+            Text("LIBRARY ›", style = FcType.Label.copy(color = FcColors.Amber), modifier = Modifier.clickable(onClick = onManage).padding(vertical = 8.dp))
+        }
+        val sections = remember(library) { RecipeSections.of(library) }
         LazyColumn(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            RecipeCategory.entries.forEach { cat ->
-                val list = grouped[cat] ?: return@forEach
-                item(key = "h_${cat.name}") { Text(cat.label.uppercase(), style = FcType.Label, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp)) }
-                items(list, key = { it.id }) { r ->
-                    val selected = r.id == active?.id
-                    Column(
-                        Modifier.fillMaxWidth().clickable { onSelect(r) }
-                            .background(if (selected) FcColors.Line else Color.Transparent)
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                    ) {
-                        Text(r.name, style = FcType.Body.copy(color = if (selected) FcColors.Amber else FcColors.Paper))
-                        val profile = FilmProfiles.byId(r.film.profileId)?.displayName ?: r.film.profileId
-                        Text("$profile · ${r.dynamicRange.label}${if (r.description.isNotBlank()) " — ${r.description}" else ""}",
-                            style = FcType.Caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
+            sections.forEach { (title, list) ->
+                item(key = "h_$title") { Text(title.uppercase(), style = FcType.Label, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp)) }
+                items(list, key = { "${title}_${it.id}" }) { r ->
+                    RecipeRow(r, selected = r.id == active?.id, onClick = { onSelect(r) }, onFavorite = { onFavorite(r) }, onLongClick = { onEdit(r) })
                 }
             }
         }

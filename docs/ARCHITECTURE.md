@@ -163,6 +163,19 @@ RequestPlan` with warnings for anything it had to change. Notable rules:
 * **Frame rate** — 60 fps is requested only if an AE target range reaches 60; the overlay shows
   what is delivered.
 
+### Recipe library storage
+User recipes live in one versioned `.fcrecipe` document in app storage (`RecipeStore`), written
+atomically. A database was considered (Room) and rejected: recipes are small documents that
+already have a versioned, migrating, validating codec; a table schema would duplicate it and
+add a dependency. The import/export format and the on-disk format are the same.
+
+### Look preparation
+The colour LUT is a pure function of the compiled `ColorParams`; baked LUTs are cached on disk
+(`LutCache`) keyed by a hash of those parameters, the grid size and `EngineVersion`, so a recipe
+used before loads in milliseconds and a changed engine never serves stale looks. While a slider
+moves, a 33³ LUT is shown (≈8x cheaper) and the 65³ follows 300 ms after the last change; a
+photo taken meanwhile is always rendered with the 65³ LUT.
+
 ## 6. Standard Android vs custom
 
 | Area | Standard (platform) | Custom (FilmCraft) |
@@ -197,7 +210,7 @@ RequestPlan` with warnings for anything it had to change. Notable rules:
 | 2 | Camera2 session, GPU preview/still, export, UI, perf monitor | done, compiles; not device-validated |
 | 3 | On-device validation: self-test (GPU colour parity, rotation, DNG structure, measured fps benchmark, capture timing), instrumented GPU tests | done on S25U: colour + geometry PASS; DNG check and fps benchmark still to run |
 | 4 | RAW-domain pipeline: demosaic + colour matrix from RAW_SENSOR into the engine's scene-linear input mode (already supported by `InputEncoding.SCENE_LINEAR`); Display P3 output | |
-| 5 | Recipe editor UI, Room-backed user recipe library, import/export UI (codec already done) | |
+| 5 | Recipe editor with live preview (fast 33³ LUT while dragging, 65³ when idle and for every photo), hold-to-compare, user library (favourites, duplicate, rename, delete), `.fcrecipe` import/export, disk LUT cache, recipe noise-reduction mapped to HAL modes | done (host-tested; device check pending) |
 | 6 | Multi-frame: burst align/merge for noise and HDR where reliable | |
 | 7 | Gallery with before/after (unprocessed copy already saved), re-render with another recipe | |
 | 8 | Night extension (exposed on S25U), 10-bit HLG capture for highlight headroom, Display P3 output. (200 MP: not exposed to apps on S25U — dropped) | |

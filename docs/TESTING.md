@@ -62,6 +62,16 @@ The GPU checks also run as instrumented tests (no camera needed):
 6. Enable the performance overlay; record camera fps, preview fps, render CPU/GPU ms, LUT bake
    ms, and capture timings at 30 and (if offered) 60 fps, before and after 10 minutes of use.
 
+## Recipe creator checks (0.4.0)
+1. Tap the recipe name (top left) → **EDIT CURRENT**. A built-in opens as an editable copy ("My …").
+2. Drag sliders in each tab (FILM, TONE, COLOUR, HUES, GRAIN, WB, MONO for B&W films): the viewfinder
+   follows within a frame or two; it sharpens to full quality ~0.3 s after you stop.
+3. Hold **HOLD: BEFORE**: the viewfinder shows the camera image without the recipe while held.
+4. **SAVE**, then take a photo: the saved image matches the viewfinder.
+5. Recipe sheet → **LIBRARY ›**: favourite (☆), rename, duplicate, share/export, delete (⋮ menu);
+   **IMPORT** an exported `.fcrecipe` file; it appears under "My recipes" as imported.
+6. Close and reopen the app: the active look should appear almost immediately (LUT cache).
+
 ## Recipe files
 Recipes are JSON with extension `.fcrecipe`:
 ```json

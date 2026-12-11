@@ -39,7 +39,17 @@ data class CameraUiState(
     val rawAvailable: Boolean = false,
     val previewAspect: Float = 3f / 4f,
     val lensCheck: LensCheck = LensCheck.Direct,
+    /** Every recipe the user can pick: built-ins (with favourite state) and their own. */
+    val library: List<Recipe> = emptyList(),
+    /** Recipe being edited (a user recipe draft); rendered live instead of [recipe] while set. */
+    val editing: Recipe? = null,
+    /** True while the draft differs from what is saved. */
+    val editingDirty: Boolean = false,
+    /** Showing the unprocessed camera image (before/after compare). */
+    val compare: Boolean = false,
 ) {
+    /** What the viewfinder and the shutter currently use. */
+    val activeLook: Recipe? get() = editing ?: recipe
     val warnings: List<String> get() = plan?.warnings.orEmpty()
 }
 

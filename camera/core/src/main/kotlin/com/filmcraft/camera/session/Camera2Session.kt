@@ -25,6 +25,7 @@ import android.util.Log
 import com.filmcraft.camera.capabilities.SizeI
 import com.filmcraft.camera.controls.AePlan
 import com.filmcraft.camera.controls.RequestPlan
+import com.filmcraft.camera.controls.StillNr
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -276,7 +277,14 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             b.addTarget(yuvR.surface)
             rawR?.let { b.addTarget(it.surface) }
             RequestApplier.apply(b, stillPlan.copy(afTriggerId = 0))
-            b.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+            b.set(
+                CaptureRequest.NOISE_REDUCTION_MODE,
+                when (stillPlan.stillNoiseReduction) {
+                    StillNr.HIGH_QUALITY -> CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                    StillNr.MINIMAL -> CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL
+                    StillNr.OFF -> CameraMetadata.NOISE_REDUCTION_MODE_OFF
+                },
+            )
             b.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
             if (rawR != null) b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
 

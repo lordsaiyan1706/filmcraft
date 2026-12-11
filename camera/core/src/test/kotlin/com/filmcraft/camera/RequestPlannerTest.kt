@@ -135,4 +135,18 @@ class RequestPlannerTest {
         assertEquals("∞", ExposureScales.formatFocus(0f))
         assertEquals("50cm", ExposureScales.formatFocus(2f))
     }
+
+    @Test fun recipeNoiseReductionMapsToSupportedHalModes() {
+        val all = full.copy(noiseReductionModes = listOf("OFF", "FAST", "HIGH_QUALITY", "MINIMAL"))
+        fun nr(m: com.filmcraft.camera.capabilities.CameraModule, v: Double) =
+            RequestPlanner.plan(m, CaptureControls(), RecipeCaptureInputs(noiseReduction = v), mapper).stillNoiseReduction
+        assertEquals(com.filmcraft.camera.controls.StillNr.HIGH_QUALITY, nr(all, 0.0))
+        assertEquals(com.filmcraft.camera.controls.StillNr.HIGH_QUALITY, nr(all, 4.0))
+        assertEquals(com.filmcraft.camera.controls.StillNr.MINIMAL, nr(all, -2.0))
+        assertEquals(com.filmcraft.camera.controls.StillNr.OFF, nr(all, -4.0))
+        val noOff = full.copy(noiseReductionModes = listOf("FAST", "HIGH_QUALITY", "MINIMAL"))
+        assertEquals(com.filmcraft.camera.controls.StillNr.MINIMAL, nr(noOff, -4.0))
+        val p = RequestPlanner.plan(noOff, CaptureControls(), RecipeCaptureInputs(noiseReduction = -4.0), mapper)
+        assertTrue(p.warnings.any { it.contains("Noise reduction") })
+    }
 }

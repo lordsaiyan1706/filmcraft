@@ -58,6 +58,11 @@ import com.filmcraft.storage.ExportMetadata
 import com.filmcraft.storage.PhotoExporter
 import com.filmcraft.storage.SettingsRepository
 import com.filmcraft.storage.StorageEstimator
+import com.filmcraft.storage.recipes.ImportResult
+import com.filmcraft.storage.recipes.LutCache
+import com.filmcraft.storage.recipes.RecipeStore
+import com.filmcraft.recipe.RecipeOps
+import com.filmcraft.recipe.RecipeValidator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,9 +85,11 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 /** Everything needed to render a frame: compiled recipe + baked LUT + the capture plan it matches. */
-private data class Look(val key: LookKey, val lut: Lut3D, val spatial: SpatialParams, val recipe: Recipe)
-private data class LookKey(val recipe: Recipe, val drStops: Int, val engineWb: Any?)
-private data class Applied(val plan: RequestPlan, val look: Look)
+/** [full]: 65³ LUT used for photographs; otherwise a fast 33³ preview while a slider moves. */
+private data class Look(val key: LookKey, val lut: Lut3D, val spatial: SpatialParams, val full: Boolean, val color: com.filmcraft.engine.pipeline.ColorParams)
+/** A look depends only on the compiled parameters (not on a recipe's name or metadata). */
+private data class LookKey(val color: com.filmcraft.engine.pipeline.ColorParams, val spatial: SpatialParams)
+private data class Applied(val plan: RequestPlan, val look: Look, val recipe: Recipe)
 
 @HiltViewModel
 class CameraViewModel @Inject constructor(
@@ -96,6 +103,8 @@ class CameraViewModel @Inject constructor(
     private val storage: StorageEstimator,
     private val perf: PerformanceMonitor,
     private val captureLog: CaptureLog,
+    private val recipes: RecipeStore,
+    private val lutCache: LutCache,
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(CameraUiState())
@@ -128,6 +137,17 @@ class CameraViewModel @Inject constructor(
         viewModelScope.launch { session.state.collect { st -> _ui.update { it.copy(session = st) } } }
         viewModelScope.launch {
             settingsRepo.settings.collect { s -> onSettings(s) }
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { recipes.ensureLoaded() }
+            recipes.loadWarnings.firstOrNull()?.let { notify(it, 6000) }
+            combine(recipes.user, recipes.favoriteBuiltIns) { _, _ -> recipes.all() }.collect { lib ->
+                val id = _ui.value.settings.activeRecipeId
+                val active = recipes.byId(id) ?: BuiltInRecipes.DEFAULT
+                val changed = active != _ui.value.recipe
+                _ui.update { it.copy(library = lib, recipe = active) }
+                if (changed) refresh()
+            }
         }
         viewModelScope.launch { loadLenses() }
         viewModelScope.launch { samplePerformance() }
@@ -279,7 +299,7 @@ class CameraViewModel @Inject constructor(
 
     private fun onSettings(s: AppSettings) {
         val prev = _ui.value.settings
-        val recipe = BuiltInRecipes.byId(s.activeRecipeId) ?: BuiltInRecipes.DEFAULT
+        val recipe = recipes.byId(s.activeRecipeId) ?: BuiltInRecipes.DEFAULT
         _ui.update {
             it.copy(
                 settings = s, recipe = recipe,
@@ -337,43 +357,148 @@ class CameraViewModel @Inject constructor(
         val st = _ui.value
         val module = st.module ?: return
         val lens = st.activeLens ?: return
-        val recipe = st.recipe ?: return
+        val recipe = st.activeLook ?: return
+        val interactive = st.editing != null
         val wb = WhiteBalancePlanner.plan(recipe.whiteBalance, wbSupport(module))
         val mapper = module.activeArray?.let {
             MeteringMapper(it, module.sensorOrientation, mirrored = module.facing == Facing.FRONT,
                 zoomRatio = if (lens.strategy == LensStrategy.LOGICAL_ZOOM) currentZoom(lens) else 1f)
         }
         val plan = RequestPlanner.plan(
-            module, st.controls, RecipeCaptureInputs(recipe.dynamicRange, recipe.exposureBias, wb), mapper,
+            module, st.controls,
+            RecipeCaptureInputs(recipe.dynamicRange, recipe.exposureBias, wb, recipe.texture.noiseReduction), mapper,
             zoomRatio = if (lens.strategy == LensStrategy.LOGICAL_ZOOM) currentZoom(lens) else null,
         )
         _ui.update { it.copy(plan = plan, wbPlan = wb) }
-        val key = LookKey(recipe, plan.appliedDrStops, wb.engineCorrection)
+        // Compiling is cheap (validation + parameter mapping); baking is not.
+        val compiled = RecipeCompiler.compile(recipe, RenderContext(appliedDrStops = plan.appliedDrStops, engineWb = wb.engineCorrection))
+        val key = LookKey(compiled.color, compiled.spatial)
         val cached = lookCache
         if (cached != null && cached.key == key) {
-            applied = Applied(plan, cached)
-            session.update(plan)
+            bakeJob?.cancel()
+            show(cached, plan, recipe)
+            return
+        }
+        // Spatial-only change (grain/sharpness): the colour LUT is unchanged, apply immediately.
+        if (cached != null && cached.key.color == key.color) {
+            bakeJob?.cancel()
+            Look(key, cached.lut, compiled.spatial, cached.full, cached.color).also { lookCache = it; show(it, plan, recipe) }
             return
         }
         if (applyNow && cached != null) session.update(plan)
         bakeJob?.cancel()
         bakeJob = viewModelScope.launch {
-            val look = withContext(Dispatchers.Default) {
-                val t0 = SystemClock.elapsedRealtime()
-                val compiled = RecipeCompiler.compile(recipe, RenderContext(appliedDrStops = plan.appliedDrStops, engineWb = wb.engineCorrection))
-                val lut = LutBaker.bake(compiled.color, Lut3D.DEFAULT_SIZE, threads = BAKE_THREADS)
-                perf.onLutBake(SystemClock.elapsedRealtime() - t0)
-                Look(key, lut, compiled.spatial, recipe)
+            // Coalesce rapid slider events into one bake.
+            if (interactive) delay(INTERACTIVE_DEBOUNCE_MS)
+            val cacheKey = lutCache.key(compiled.color, Lut3D.DEFAULT_SIZE)
+            withContext(Dispatchers.IO) { lutCache.get(cacheKey, Lut3D.DEFAULT_SIZE) }?.let { lut ->
+                if (!isActive) return@launch
+                Look(key, lut, compiled.spatial, full = true, color = compiled.color).also { lookCache = it; show(it, plan, recipe) }
+                return@launch
             }
+            if (interactive) {
+                // While a slider moves: a 33³ LUT bakes ~8x faster; the full one follows when idle.
+                val small = withContext(Dispatchers.Default) { LutBaker.bake(compiled.color, PREVIEW_LUT_SIZE, threads = BAKE_THREADS) }
+                if (!isActive) return@launch
+                show(Look(key, small, compiled.spatial, full = false, color = compiled.color), plan, recipe)
+                delay(FULL_BAKE_IDLE_MS)
+            }
+            val t0 = SystemClock.elapsedRealtime()
+            val lut = withContext(Dispatchers.Default) { LutBaker.bake(compiled.color, Lut3D.DEFAULT_SIZE, threads = BAKE_THREADS) }
+            perf.onLutBake(SystemClock.elapsedRealtime() - t0)
+            // Cache even if this job was superseded: the result is still valid for its key.
+            viewModelScope.launch(Dispatchers.IO) { lutCache.put(cacheKey, lut) }
             if (!isActive) return@launch
-            lookCache = look
-            preview.setLut(look.lut)
-            preview.setSpatial(look.spatial)
-            applied = Applied(plan, look)
-            session.update(plan)
-            _ui.update { it.copy(lookReady = true) }
+            Look(key, lut, compiled.spatial, full = true, color = compiled.color).also { lookCache = it; show(it, plan, recipe) }
         }
     }
+
+    /** Makes [look] (with its matching [plan]) what the viewfinder shows and the shutter uses. */
+    private fun show(look: Look, plan: RequestPlan, recipe: Recipe) {
+        shownLook = look
+        if (!_ui.value.compare) {
+            preview.setLut(look.lut)
+            preview.setSpatial(look.spatial)
+        }
+        applied = Applied(plan, look, recipe)
+        session.update(plan)
+        if (!_ui.value.lookReady) _ui.update { it.copy(lookReady = true) }
+    }
+
+    private var shownLook: Look? = null
+
+    // ---------------------------------------------------------------- recipes & editor
+
+    /** Before/after: shows the camera image without the recipe while [on]. Photos are unaffected. */
+    fun setCompare(on: Boolean) {
+        if (on == _ui.value.compare) return
+        _ui.update { it.copy(compare = on) }
+        if (on) {
+            preview.setLut(Lut3D.identity(2)) // size 2 = LUT off in the shader
+            preview.setSpatial(SpatialParams())
+        } else shownLook?.let { preview.setLut(it.lut); preview.setSpatial(it.spatial) }
+    }
+
+    /** Starts editing [id] (default: the active recipe). Built-ins are edited as a new copy. */
+    fun startEditing(id: String? = null) {
+        val base = (id?.let { recipes.byId(it) } ?: _ui.value.recipe) ?: return
+        val now = System.currentTimeMillis()
+        val draft = if (RecipeOps.isEditable(base)) base else RecipeOps.duplicate(base, now, name = "My ${base.name}".take(RecipeValidator.MAX_NAME))
+        _ui.update { it.copy(editing = draft, editingDirty = draft.id != base.id, manualParam = null) }
+        refresh()
+    }
+
+    fun newRecipe() {
+        val base = _ui.value.recipe ?: BuiltInRecipes.DEFAULT
+        val draft = RecipeOps.create("New recipe", base, System.currentTimeMillis())
+        _ui.update { it.copy(editing = draft, editingDirty = true, manualParam = null) }
+        refresh()
+    }
+
+    fun updateDraft(transform: (Recipe) -> Recipe) {
+        val d = _ui.value.editing ?: return
+        val next = transform(d)
+        if (next == d) return
+        _ui.update { it.copy(editing = next, editingDirty = true) }
+        refresh()
+    }
+
+    fun saveDraft() {
+        val d = _ui.value.editing ?: return
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) { recipes.save(d) }
+            settingsRepo.update { it.copy(activeRecipeId = saved.id) }
+            _ui.update { it.copy(editing = null, editingDirty = false, recipe = saved) }
+            setCompare(false)
+            refresh()
+            notify("Saved “${saved.name}”")
+        }
+    }
+
+    fun discardDraft() {
+        _ui.update { it.copy(editing = null, editingDirty = false) }
+        setCompare(false)
+        refresh()
+    }
+
+    fun toggleFavorite(id: String) = viewModelScope.launch(Dispatchers.IO) { recipes.toggleFavorite(id) }
+
+    fun deleteRecipe(id: String) = viewModelScope.launch {
+        withContext(Dispatchers.IO) { recipes.delete(id) }
+        if (_ui.value.settings.activeRecipeId == id) settingsRepo.update { it.copy(activeRecipeId = BuiltInRecipes.DEFAULT.id) }
+    }
+
+    fun renameRecipe(id: String, name: String) = viewModelScope.launch(Dispatchers.IO) {
+        recipes.byId(id)?.takeIf { RecipeOps.isEditable(it) }?.let { recipes.save(RecipeOps.rename(it, name, System.currentTimeMillis())) }
+    }
+
+    fun duplicateRecipe(id: String) = viewModelScope.launch(Dispatchers.IO) {
+        recipes.byId(id)?.let { recipes.save(RecipeOps.duplicate(it, System.currentTimeMillis())) }
+    }
+
+    suspend fun importRecipes(text: String): ImportResult = withContext(Dispatchers.IO) { recipes.importText(text) }
+
+    fun exportRecipes(ids: Collection<String>): String = recipes.exportText(ids)
 
     // ---------------------------------------------------------------- controls
 
@@ -484,14 +609,20 @@ class CameraViewModel @Inject constructor(
         }
     }
 
-    private suspend fun process(shot: CapturedStill, pair: Applied, settings: AppSettings, t0: Long, orientationAtCapture: Int) {
+    private suspend fun process(shot: CapturedStill, applied0: Applied, settings: AppSettings, t0: Long, orientationAtCapture: Int) {
+        // A shot taken while a slider was moving used the fast preview LUT: photos always get 65³.
+        val pair = if (applied0.look.full) applied0 else {
+            val lut = lutCache.get(lutCache.key(applied0.look.color, Lut3D.DEFAULT_SIZE), Lut3D.DEFAULT_SIZE)
+                ?: LutBaker.bake(applied0.look.color, Lut3D.DEFAULT_SIZE, threads = BAKE_THREADS)
+            applied0.copy(look = applied0.look.copy(lut = lut, full = true))
+        }
         val f = shot.yuv
         val out = still.render(
             StillInput(f.width, f.height, f.y, f.u, f.v), pair.look.lut, pair.look.spatial,
             shot.metadata.rotationDegrees, mirror = false, seed = Random.nextInt(), alsoOriginal = settings.keepOriginal,
         )
         val m = shot.metadata
-        val recipe = pair.look.recipe
+        val recipe = pair.recipe
         val profile = FilmProfiles.byId(recipe.film.profileId)?.displayName ?: recipe.film.profileId
         val exportMeta = ExportMetadata(
             wallTimeMs = m.wallTimeMs, iso = m.iso, exposureTimeNs = m.exposureTimeNs, aperture = m.aperture,
@@ -582,6 +713,9 @@ class CameraViewModel @Inject constructor(
         private const val TAG = "CameraViewModel"
         private const val MAX_PENDING = 3
         private val BAKE_THREADS = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        private const val PREVIEW_LUT_SIZE = 33
+        private const val FULL_BAKE_IDLE_MS = 300L
+        private const val INTERACTIVE_DEBOUNCE_MS = 24L
 
         /** Clockwise rotation that makes the sensor image upright for the current device orientation. */
         fun stillRotation(sensorOrientation: Int, deviceOrientation: Int, facing: Facing): Int {

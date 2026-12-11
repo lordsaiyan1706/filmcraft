@@ -4,6 +4,8 @@ import android.content.Context
 import android.hardware.camera2.CameraManager
 import com.filmcraft.gpu.PreviewRenderer
 import com.filmcraft.gpu.StillRenderer
+import com.filmcraft.storage.recipes.LutCache
+import com.filmcraft.storage.recipes.RecipeStore
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -26,6 +28,16 @@ object AppModule {
     @Provides
     @Singleton
     fun previewRenderer(): PreviewRenderer = PreviewRenderer()
+
+    /** User recipe library (app-private storage). Loaded lazily off the main thread. */
+    @Provides
+    @Singleton
+    fun recipeStore(@ApplicationContext c: Context): RecipeStore = RecipeStore(java.io.File(c.filesDir, "recipes"))
+
+    /** Baked LUTs keyed by compiled parameters + engine version (cache dir: the OS may clear it). */
+    @Provides
+    @Singleton
+    fun lutCache(@ApplicationContext c: Context): LutCache = LutCache(java.io.File(c.cacheDir, "luts"))
 
     /** Separate GL context/thread for full-resolution processing. */
     @Provides

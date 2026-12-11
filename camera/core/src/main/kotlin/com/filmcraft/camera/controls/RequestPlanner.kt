@@ -42,6 +42,8 @@ data class RequestPlan(
     val zoomRatio: Float? = null,
     val fpsRange: IntRangeS? = null,
     val ois: Boolean? = null,
+    /** ISP noise reduction for the still (preview keeps the HAL default). */
+    val stillNoiseReduction: StillNr = StillNr.HIGH_QUALITY,
     /** DR stops actually applied by this plan (exposure lowered by this much). */
     val appliedDrStops: Int = 0,
     /** ISO shown to the user (sensor ISO x 2^DR in manual mode). */
@@ -49,11 +51,16 @@ data class RequestPlan(
     val warnings: List<String> = emptyList(),
 )
 
+/** Camera NOISE_REDUCTION_MODE used for stills. */
+enum class StillNr(val halName: String) { HIGH_QUALITY("HIGH_QUALITY"), MINIMAL("MINIMAL"), OFF("OFF") }
+
 /** Inputs that come from the active recipe. */
 data class RecipeCaptureInputs(
     val dynamicRange: DynamicRange = DynamicRange.DR100,
     val exposureBiasEv: Double = 0.0,
     val wb: WbPlan = WbPlan(HalAwb.AUTO),
+    /** Recipe texture.noiseReduction: 0 = standard, <= -1 = low, <= -3 = off. */
+    val noiseReduction: Double = 0.0,
 )
 
 object RequestPlanner {
@@ -184,13 +191,23 @@ object RequestPlanner {
             else -> null
         }
 
+        val wantedNr = when {
+            recipe.noiseReduction <= -3.0 -> StillNr.OFF
+            recipe.noiseReduction <= -1.0 -> StillNr.MINIMAL
+            else -> StillNr.HIGH_QUALITY
+        }
+        // Fall back towards HIGH_QUALITY when the HAL lacks the requested mode.
+        val stillNr = listOf(wantedNr, StillNr.MINIMAL, StillNr.HIGH_QUALITY)
+            .firstOrNull { it.halName in module.noiseReductionModes } ?: StillNr.HIGH_QUALITY
+        if (stillNr != wantedNr) warnings += "Noise reduction ${wantedNr.name.lowercase()} not supported; using ${stillNr.name.lowercase()}"
+
         return RequestPlan(
             ae = ae, sensitivity = sensitivity, exposureTimeNs = exposureTime, frameDurationNs = frameDuration,
             aeCompensationIndex = aeIndex, aeLock = controls.aeLock && exposureMode == ExposureMode.AUTO && module.aeLockAvailable, aeRegions = aeRegions,
             af = af, focusDistance = focusDistance, afRegions = afRegions, afTriggerId = triggerId,
             awb = awb, cctKelvin = recipe.wb.halKelvin?.roundToInt()?.takeIf { awb == HalAwb.CCT },
             cctTint = recipe.wb.halTint?.roundToInt()?.takeIf { awb == HalAwb.CCT },
-            awbLock = controls.awbLock && module.awbLockAvailable, flash = flash, zoomRatio = zoomRatio, fpsRange = fps, ois = ois,
+            awbLock = controls.awbLock && module.awbLockAvailable, flash = flash, zoomRatio = zoomRatio, fpsRange = fps, ois = ois, stillNoiseReduction = stillNr,
             appliedDrStops = appliedDr, effectiveIso = effectiveIso, warnings = warnings,
         )
     }
