@@ -122,6 +122,15 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
         )
         Link("Clear kept sources") { vm.clearSources(); refresh++ }
         Section("DIAGNOSTICS")
+        ui.device?.let { d ->
+            Text(
+                "This phone: ${d.tier.label} tier · ${"%.0f".format(d.totalRamMb / 1024.0)} GB RAM" +
+                    (if (d.performanceClass > 0) " · performance class ${d.performanceClass}" else "") +
+                    ". Stills are processed up to ${"%.1f".format(d.maxStillPixels / 1e6)} MP" +
+                    if (d.hdrAllowed) "." else "; multi-frame HDR is off to save memory.",
+                style = FcType.Caption, modifier = Modifier.padding(bottom = 6.dp),
+            )
+        }
         Toggle("Performance overlay (measured)", s.perfOverlay) { v -> vm.updateSettings { it.copy(perfOverlay = v) } }
         Link("Camera capability report", onAudit)
         Link("Validation self-test", onValidation)

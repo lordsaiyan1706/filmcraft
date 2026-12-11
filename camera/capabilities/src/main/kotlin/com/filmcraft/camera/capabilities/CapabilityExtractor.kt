@@ -52,21 +52,21 @@ class CapabilityExtractor(private val manager: CameraManager) {
             (c.safe(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0))
         ) runCatching { c.physicalCameraIds.toList() }.getOrDefault(emptyList()) else emptyList()
         val map = c.safe(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val maxResMap = c.safe(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
+        val maxResMap = if (Build.VERSION.SDK_INT >= 31) c.safe(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION) else null
         val physSize = c.safe(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
         val pixelArray = c.safe(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
         val active = c.safe(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-        val activeMax = c.safe(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION)
-        val extensions = runCatching {
+        val activeMax = if (Build.VERSION.SDK_INT >= 31) c.safe(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION) else null
+        val extensions = if (Build.VERSION.SDK_INT >= 31) runCatching {
             manager.getCameraExtensionCharacteristics(id).supportedExtensions.map { extensionName(it) }
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()) else emptyList()
         val colorSpaces = if (Build.VERSION.SDK_INT >= 34) runCatching {
             val profiles: ColorSpaceProfiles? = c.safe(CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES)
             profiles?.getSupportedColorSpaces(ImageFormat.UNKNOWN)?.map { it.name } ?: emptyList<String>()
         }.getOrDefault(emptyList()) else emptyList()
-        val dynamicRange = runCatching {
+        val dynamicRange = if (Build.VERSION.SDK_INT >= 33) runCatching {
             c.safe(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)?.supportedProfiles?.map { dynamicRangeName(it) } ?: emptyList()
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()) else emptyList()
         val (ccModes, cctRange) = if (Build.VERSION.SDK_INT >= 36) {
             val modes = c.safe(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_MODES)?.map { colorCorrectionModeName(it) } ?: emptyList()
             val r: Range<Int>? = c.safe(CameraCharacteristics.COLOR_CORRECTION_COLOR_TEMPERATURE_RANGE)

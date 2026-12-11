@@ -5,8 +5,9 @@
 > shown in the gallery. New photos go to `Pictures/Noira`.
 
 A native Android stills camera with an original colour engine and a deliberate, rangefinder-style
-shooting experience. Built for the Samsung Galaxy S25 Ultra; runs on any Camera2 device with
-OpenGL ES 3.1 (Android 13+).
+shooting experience. Runs on Android 11+ phones with OpenGL ES 3.0 and a Camera2 camera; developed and
+validated on a Samsung Galaxy S25 Ultra. Features follow what each phone reports (lenses, manual
+controls, RAW, Night, Display P3) and what it can process (see `docs/DEVICES.md`).
 
 * **Original colour science** — parametric pipeline (white balance, film crosstalk, hue-specific
   OkLCh grading with skin protection, film-like tone curves, colour/blue chrome, soft gamut

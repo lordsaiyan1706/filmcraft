@@ -223,10 +223,22 @@ private const val MAX_IMPORT_BYTES = 1_000_000
 
 private fun readText(context: Context, uri: Uri): String? = runCatching {
     context.contentResolver.openInputStream(uri)?.use { input ->
-        val bytes = input.readNBytes(MAX_IMPORT_BYTES + 1)
+        val bytes = input.readBytesUpTo(MAX_IMPORT_BYTES + 1)
         if (bytes.size > MAX_IMPORT_BYTES) null else String(bytes, Charsets.UTF_8)
     }
 }.getOrNull()
+
+/** Reads at most [limit] bytes (InputStream.readNBytes needs Android 13). */
+private fun java.io.InputStream.readBytesUpTo(limit: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    while (out.size() < limit) {
+        val n = read(buf, 0, minOf(buf.size, limit - out.size()))
+        if (n < 0) break
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
+}
 
 private fun share(context: Context, text: String, name: String) {
     val safe = name.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifEmpty { "recipe" }

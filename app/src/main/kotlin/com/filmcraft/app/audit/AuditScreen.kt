@@ -57,7 +57,7 @@ class AuditViewModel @Inject constructor(private val repo: CameraCapabilityRepos
 
     private fun deviceInfo() = DeviceInfo(
         manufacturer = Build.MANUFACTURER, model = Build.MODEL, device = Build.DEVICE, sdkInt = Build.VERSION.SDK_INT,
-        release = Build.VERSION.RELEASE, socModel = Build.SOC_MODEL, securityPatch = Build.VERSION.SECURITY_PATCH,
+        release = Build.VERSION.RELEASE, socModel = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE, securityPatch = Build.VERSION.SECURITY_PATCH,
     )
 }
 

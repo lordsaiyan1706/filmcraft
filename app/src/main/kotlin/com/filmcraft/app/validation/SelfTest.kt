@@ -425,7 +425,7 @@ class SelfTest(
         val THREADS = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
 
         fun deviceSummary(): String =
-            "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}), Android ${Build.VERSION.RELEASE} / SDK ${Build.VERSION.SDK_INT}, ${Build.SOC_MODEL}"
+            "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}), Android ${Build.VERSION.RELEASE} / SDK ${Build.VERSION.SDK_INT}, ${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE}"
     }
 }
 

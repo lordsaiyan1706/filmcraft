@@ -7,7 +7,7 @@ android {
     namespace = "com.filmcraft.camera"
     compileSdk = 36
     defaultConfig {
-        minSdk = 33
+        minSdk = 30
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
     }

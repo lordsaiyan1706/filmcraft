@@ -181,7 +181,11 @@ class CameraViewModel @Inject constructor(
                 if (changed) refresh()
             }
         }
-        viewModelScope.launch { rawGpu = runCatching { still.supportsRaw() }.getOrDefault(false); _ui.update { it.copy(rawDevelopmentAvailable = rawGpu) } }
+        viewModelScope.launch {
+            rawGpu = runCatching { still.supportsRaw() }.getOrDefault(false)
+            gpuMaxTexture = runCatching { still.maxTextureSize() }.getOrDefault(gpuMaxTexture)
+            _ui.update { it.copy(rawDevelopmentAvailable = rawDevOk(it.module), hdrAvailable = hdrPossible()) }
+        }
         viewModelScope.launch(Dispatchers.Default) { shutterFeedback.prepare() }
         // Last photo for the gallery button (from earlier sessions too).
         viewModelScope.launch {
@@ -327,7 +331,10 @@ class CameraViewModel @Inject constructor(
                 if (rawWanted && pm.supportsRaw) pm.stream(Fmt.RAW_SENSOR)?.max else null,
             )
         }
-        _ui.update { it.copy(module = module, rawAvailable = rawAvailable, previewAspect = previewAspect(previewSize, rotated)) }
+        _ui.update {
+            it.copy(module = module, rawAvailable = rawAvailable, previewAspect = previewAspect(previewSize, rotated),
+                rawDevelopmentAvailable = rawDevOk(module), hdrAvailable = hdrPossible(), device = device)
+        }
         lensForced = physical != null // assume success while opening; corrected below
         // Plan first so the session starts streaming with the right settings.
         refresh(applyNow = true)
@@ -381,19 +388,30 @@ class CameraViewModel @Inject constructor(
     private fun previewAspect(size: SizeI, rotated: Boolean): Float =
         if (rotated) size.height.toFloat() / size.width else size.width.toFloat() / size.height
 
-    /** 4:3 preview stream no larger than ~1920x1440 (GPU cost scales with this). */
+    /**
+     * 4:3 preview stream no larger than ~1920x1440, or 1440x1080 on light-tier phones (GPU cost
+     * scales with this: look, peaking, zebra and histogram run on every preview frame).
+     */
     private fun choosePreviewSize(m: CameraModule): SizeI {
         val sizes = (m.stream(Fmt.PRIVATE)?.sizes ?: m.stream(Fmt.YUV_420_888)?.sizes).orEmpty()
-        val fourThree = sizes.filter { abs(it.aspect - 4.0 / 3.0) < 0.01 && it.width <= 1920 && it.height <= 1440 }
+        val (maxW, maxH) = if (device.tier == com.filmcraft.app.device.DeviceProfile.Tier.LOW) 1440 to 1080 else 1920 to 1440
+        val fourThree = sizes.filter { abs(it.aspect - 4.0 / 3.0) < 0.01 && it.width <= maxW && it.height <= maxH }
         return fourThree.maxByOrNull { it.pixels }
-            ?: sizes.filter { it.width <= 1920 }.minByOrNull { abs(it.aspect - 4.0 / 3.0) * 10 - it.pixels / 1e7 }
+            ?: sizes.filter { it.width <= maxW }.minByOrNull { abs(it.aspect - 4.0 / 3.0) * 10 - it.pixels / 1e7 }
             ?: SizeI(1440, 1080)
     }
 
-    /** Largest 4:3 YUV size for processed stills (default sensor mode). */
+    /**
+     * Largest 4:3 YUV size for processed stills (default sensor mode) that this phone can process:
+     * within its memory tier and the GPU's texture limit. Phones that expose 48–200 MP outputs get
+     * the largest size inside the budget instead of a frame that would not fit.
+     */
     private fun chooseStillSize(m: CameraModule): SizeI? {
         val sizes = m.stream(Fmt.YUV_420_888)?.sizes.orEmpty()
-        return sizes.filter { abs(it.aspect - 4.0 / 3.0) < 0.01 }.maxByOrNull { it.pixels } ?: sizes.maxByOrNull { it.pixels }
+        val fits = sizes.filter { it.pixels <= device.maxStillPixels && it.width <= gpuMaxTexture && it.height <= gpuMaxTexture }
+        return fits.filter { abs(it.aspect - 4.0 / 3.0) < 0.01 }.maxByOrNull { it.pixels }
+            ?: fits.maxByOrNull { it.pixels }
+            ?: sizes.minByOrNull { it.pixels }
     }
 
     // ---------------------------------------------------------------- settings / recipe
@@ -530,7 +548,7 @@ class CameraViewModel @Inject constructor(
         session.setZsl(
             when {
                 hdrMode(st) == HdrMode.OFF -> ZslMode.OFF
-                st.settings.rawProcessing && st.rawAvailable && rawGpu -> ZslMode.RAW // RAW-domain merge
+                st.settings.rawProcessing && st.rawAvailable && rawDevOk(st.module) -> ZslMode.RAW // RAW-domain merge
                 else -> ZslMode.YUV
             },
         )
@@ -754,7 +772,7 @@ class CameraViewModel @Inject constructor(
         val orientation = deviceOrientation
         val rotation = stillRotation(module.sensorOrientation, orientation, module.facing)
         val saveDng = st.settings.rawEnabled && st.rawAvailable && !st.night
-        val rawDev = st.settings.rawProcessing && st.rawAvailable && rawGpu && !st.night
+        val rawDev = st.settings.rawProcessing && st.rawAvailable && rawDevOk(st.module) && !st.night
         if (st.night) notify("Night: hold still", 2500)
         val hdr = hdrMode(st)
         viewModelScope.launch {
@@ -802,7 +820,7 @@ class CameraViewModel @Inject constructor(
     private fun hdrMode(st: CameraUiState): HdrMode {
         val mode = runCatching { HdrMode.valueOf(st.settings.hdrMode) }.getOrDefault(HdrMode.OFF)
         val m = st.module ?: return HdrMode.OFF
-        if (mode == HdrMode.OFF || st.night || st.controls.flash != FlashMode.OFF || !rawGpu || m.stream(Fmt.YUV_420_888) == null) return HdrMode.OFF
+        if (mode == HdrMode.OFF || st.night || st.controls.flash != FlashMode.OFF || !hdrPossible() || m.stream(Fmt.YUV_420_888) == null) return HdrMode.OFF
         return mode
     }
 
@@ -1032,6 +1050,21 @@ class CameraViewModel @Inject constructor(
 
     /** True when this GPU can develop RAW frames (checked once). */
     private var rawGpu = false
+
+    /** This phone's tier (memory, performance class): sizes stills and gates HDR. */
+    private val device = com.filmcraft.app.device.DeviceProfile.detect(context)
+    /** GL_MAX_TEXTURE_SIZE, read once the GPU is up; 4096 is safe on any GLES 3 device. */
+    private var gpuMaxTexture = 4096
+
+    /** Multi-frame HDR needs half-float GPU targets and enough memory for the frame ring. */
+    private fun hdrPossible() = rawGpu && device.hdrAllowed
+
+    /** RAW is developed by Noira only when the GPU supports it and the frame fits this phone's budget. */
+    private fun rawDevOk(m: CameraModule?): Boolean {
+        if (!rawGpu) return false
+        val raw = m?.stream(Fmt.RAW_SENSOR)?.max ?: return true
+        return raw.pixels <= device.maxRawDevelopPixels && raw.width <= gpuMaxTexture && raw.height <= gpuMaxTexture
+    }
 
     /** Recipe noise reduction -> RAW denoise strengths (standard / low / off). */
     private fun rawDenoise(r: Recipe): DenoiseParams = when {

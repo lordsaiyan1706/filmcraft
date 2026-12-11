@@ -51,6 +51,10 @@ data class CameraUiState(
     val compare: Boolean = false,
     /** GPU supports FilmCraft RAW development (half-float render targets). */
     val rawDevelopmentAvailable: Boolean = false,
+    /** Multi-frame HDR can run on this phone (GPU and memory tier). */
+    val hdrAvailable: Boolean = false,
+    /** This phone's measured tier, once known. */
+    val device: com.filmcraft.app.device.DeviceProfile? = null,
     /** The camera currently delivers Display P3 frames. */
     val wideColorActive: Boolean = false,
     /** Night (vendor extension) mode is on / offered by the current camera. */

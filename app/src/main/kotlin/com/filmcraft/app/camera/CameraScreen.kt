@@ -347,9 +347,9 @@ private fun ControlDeck(
             Spacer(Modifier.width(8.dp))
             val hdr = ui.settings.hdrMode
             FcChip(
-                when (hdr) { "AUTO" -> "HDR A"; "ON" -> "HDR ON"; else -> "HDR" }, hdr != "OFF",
+                when { !ui.hdrAvailable -> "HDR"; hdr == "AUTO" -> "HDR A"; hdr == "ON" -> "HDR ON"; else -> "HDR" }, hdr != "OFF" && ui.hdrAvailable,
                 { vm.updateSettings { it.copy(hdrMode = when (it.hdrMode) { "OFF" -> "AUTO"; "AUTO" -> "ON"; else -> "OFF" }) } },
-                enabled = ui.rawDevelopmentAvailable && c.flash == FlashMode.OFF && !ui.night,
+                enabled = ui.hdrAvailable && c.flash == FlashMode.OFF && !ui.night,
             )
             Spacer(Modifier.weight(1f))
             val changed = c.flash != FlashMode.OFF || c.aeLock || c.awbLock || c.metering != com.filmcraft.camera.controls.Metering.MULTI ||

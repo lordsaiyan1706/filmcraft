@@ -27,7 +27,9 @@ enum class ShutterSound { CLASSIC, SYSTEM, OFF }
 @Singleton
 class ShutterFeedback @Inject constructor(private val context: Context) {
     private val audio = context.getSystemService(AudioManager::class.java)
-    private val vibrator: Vibrator? = context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+    private val vibrator: Vibrator? =
+        if (android.os.Build.VERSION.SDK_INT >= 31) context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        else @Suppress("DEPRECATION") context.getSystemService(Vibrator::class.java)
     private val system by lazy { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) } }
     private var track: AudioTrack? = null
 
@@ -74,7 +76,8 @@ class ShutterFeedback @Inject constructor(private val context: Context) {
                 fallback = VibrationEffect.EFFECT_HEAVY_CLICK,
             )
         }
-        val mandatory = runCatching { MediaActionSound.mustPlayShutterSound() }.getOrDefault(false)
+        // Before Android 13 the platform cannot say; regions that require a sound enforce it in the system.
+        val mandatory = android.os.Build.VERSION.SDK_INT >= 33 && runCatching { MediaActionSound.mustPlayShutterSound() }.getOrDefault(false)
         val silent = audio?.ringerMode != AudioManager.RINGER_MODE_NORMAL
         when {
             mandatory -> runCatching { system.play(MediaActionSound.SHUTTER_CLICK) }
@@ -86,6 +89,7 @@ class ShutterFeedback @Inject constructor(private val context: Context) {
         }
     }
 
+    @android.annotation.SuppressLint("WrongConstant") // ids come from VibrationEffect.Composition constants above
     private fun vibrate(primitives: List<Pair<Pair<Int, Float>, Int>>, fallback: Int) {
         val v = vibrator ?: return
         if (!v.hasVibrator()) return
@@ -95,7 +99,10 @@ class ShutterFeedback @Inject constructor(private val context: Context) {
                 primitives.forEach { (p, delay) -> addPrimitive(p.first, p.second, delay) }
             }.compose()
         } else VibrationEffect.createPredefined(fallback)
-        runCatching { v.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)) }
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 33) v.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+            else v.vibrate(effect)
+        }
     }
 
     fun release() {

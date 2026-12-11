@@ -110,15 +110,19 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
      */
     private fun rawSource(result: TotalCaptureResult): Pair<CaptureResult, CameraCharacteristics?> {
         physicalId?.let { id ->
-            val r = runCatching { result.physicalCameraTotalResults[id] }.getOrNull() ?: result
+            val r = physicalResult(result, id) ?: result
             return r to (physicalCharacteristics ?: characteristics)
         }
         val active = runCatching { result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) }.getOrNull()
         if (active == null || spec?.module?.isLogicalMultiCamera != true) return result to characteristics
         val ch = characteristicsCache.getOrPut(active) { runCatching { manager.getCameraCharacteristics(active) }.getOrNull() ?: return result to characteristics }
-        val r = runCatching { result.physicalCameraTotalResults[active] }.getOrNull() ?: result
+        val r = physicalResult(result, active) ?: result
         return r to ch
     }
+
+    /** A physical sensor's own result inside a logical camera's (Android 12+; else none). */
+    private fun physicalResult(result: TotalCaptureResult, id: String): CaptureResult? =
+        if (android.os.Build.VERSION.SDK_INT >= 31) runCatching { result.physicalCameraTotalResults[id] }.getOrNull() else null
 
     // Frame-rate measurement.
     private var fpsWindowStart = 0L
@@ -135,7 +139,8 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             device = dev
             characteristics = manager.getCameraCharacteristics(newSpec.lens.openCameraId)
             spec = newSpec
-            val streams = if (newSpec.extension != null) configureExtension(dev, newSpec, newSpec.extension) else configure(dev, newSpec)
+            val streams = if (newSpec.extension != null && android.os.Build.VERSION.SDK_INT >= 31) configureExtension(dev, newSpec, newSpec.extension)
+                else configure(dev, newSpec)
             _state.value = SessionState.Active(newSpec.lens.key, newSpec.lens.openCameraId, streams)
             plan?.let { startRepeating(it) }
             streams
@@ -359,7 +364,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
     val extensionAcceptsZoom: Boolean get() = CaptureRequest.CONTROL_ZOOM_RATIO in extKeys
 
     /** Sizes [extension] supports on [cameraId], or null if the camera does not offer it. */
-    fun extensionSizes(cameraId: String, extension: Int): ExtensionSizes? = runCatching {
+    fun extensionSizes(cameraId: String, extension: Int): ExtensionSizes? = if (android.os.Build.VERSION.SDK_INT < 31) null else runCatching {
         val ec = manager.getCameraExtensionCharacteristics(cameraId)
         if (extension !in ec.supportedExtensions) return null
         ExtensionSizes(
@@ -368,6 +373,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         )
     }.getOrNull()
 
+    @android.annotation.TargetApi(31)
     private suspend fun configureExtension(dev: CameraDevice, s: SessionSpec, extension: Int): ConfiguredStreams {
         val ec = manager.getCameraExtensionCharacteristics(s.lens.openCameraId)
         val yuvSize = s.yuvSize ?: error("Extension needs a YUV still size")
@@ -387,7 +393,8 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             yuvR.close(); throw t
         }
         extSession = created
-        extKeys = runCatching { ec.getAvailableCaptureRequestKeys(extension) }.getOrDefault(emptySet())
+        // Android 12 cannot list the keys an extension accepts: send none (the extension's defaults).
+        extKeys = if (android.os.Build.VERSION.SDK_INT >= 33) runCatching { ec.getAvailableCaptureRequestKeys(extension) }.getOrDefault(emptySet()) else emptySet()
         yuvR.setOnImageAvailableListener({ r -> drain(r, ::routeYuv) }, handler)
         yuvReader = yuvR
         return ConfiguredStreams(s.previewSize, yuvSize, null, emptyList(), extension = extension)
@@ -395,6 +402,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
 
     /** Copies only the keys the extension accepts from a fully planned request. */
     @Suppress("UNCHECKED_CAST")
+    @android.annotation.TargetApi(31)
     private fun extensionRequest(dev: CameraDevice, template: Int, p: RequestPlan, target: Surface): CaptureRequest {
         val full = dev.createCaptureRequest(template).apply { addTarget(target); RequestApplier.apply(this, p) }.build()
         val b = dev.createCaptureRequest(template)
@@ -403,7 +411,12 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         return b.build()
     }
 
-    private val extensionCallback = object : CameraExtensionSession.ExtensionCaptureCallback() {
+    /** Created on first use: the class does not exist before Android 12. */
+    @get:android.annotation.TargetApi(31)
+    private val extensionCallback by lazy { extensionCallback() }
+
+    @android.annotation.TargetApi(31)
+    private fun extensionCallback() = object : CameraExtensionSession.ExtensionCaptureCallback() {
         override fun onCaptureResultAvailable(session: CameraExtensionSession, request: CaptureRequest, result: TotalCaptureResult) {
             liveFrom(result)
         }
@@ -418,7 +431,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                     if (cont.isActive) cont.resumeWithException(IllegalStateException("onConfigureFailed"))
                 }
             })
-            if (displayP3) {
+            if (displayP3 && android.os.Build.VERSION.SDK_INT >= 34) {
                 try { config.setColorSpace(android.graphics.ColorSpace.Named.DISPLAY_P3) } catch (t: Throwable) {
                     cont.resumeWithException(IllegalStateException("Display P3 not settable: ${t.message}")); return@suspendCancellableCoroutine
                 }
@@ -436,7 +449,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         }
 
     private fun startRepeating(p: RequestPlan) {
-        extSession?.let { es ->
+        if (android.os.Build.VERSION.SDK_INT >= 31) extSession?.let { es ->
             val dev = device ?: return
             val sp = spec ?: return
             runCatching { es.setRepeatingRequest(extensionRequest(dev, CameraDevice.TEMPLATE_PREVIEW, p, sp.previewSurface), executor, extensionCallback) }
@@ -555,7 +568,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         saveDng: Boolean, rawData: Boolean = false,
     ): CapturedStill =
         mutex.withLock {
-            extSession?.let { es -> return@withLock captureExtension(es, stillPlan, rotationDegrees, lensLabel, equivalentFocal) }
+            if (android.os.Build.VERSION.SDK_INT >= 31) extSession?.let { es -> return@withLock captureExtension(es, stillPlan, rotationDegrees, lensLabel, equivalentFocal) }
             val t0 = SystemClock.elapsedRealtime()
             val dev = device ?: error("Camera not open")
             val ses = session ?: error("Session not configured")
@@ -658,6 +671,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         }
 
     /** Still through the vendor extension (e.g. Night): the camera's own multi-frame processing. */
+    @android.annotation.TargetApi(31)
     private suspend fun captureExtension(
         es: CameraExtensionSession, stillPlan: RequestPlan, rotationDegrees: Int, lensLabel: String, equivalentFocal: Float?,
     ): CapturedStill {
@@ -763,7 +777,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
     }
 
     private fun closeLocked() {
-        runCatching { extSession?.close() }
+        if (android.os.Build.VERSION.SDK_INT >= 31) runCatching { extSession?.close() }
         extSession = null; extKeys = emptySet()
         extStill?.cancel(); extStill = null
         runCatching { session?.close() }

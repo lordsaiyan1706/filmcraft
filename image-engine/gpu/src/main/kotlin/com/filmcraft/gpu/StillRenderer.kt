@@ -539,6 +539,11 @@ class StillRenderer {
     }
 
     /** True when this GPU can run [renderRaw] (needs half-float render targets). */
+    /** GL_MAX_TEXTURE_SIZE: the largest still side this GPU can process. */
+    suspend fun maxTextureSize(): Int = suspendCancellableCoroutine { cont ->
+        handler.post { runCatching { ensureGl(); cont.resume(maxTexture) }.onFailure { cont.resumeWithException(it) } }
+    }
+
     suspend fun supportsRaw(): Boolean = suspendCancellableCoroutine { cont ->
         handler.post { runCatching { ensureGl(); cont.resume(halfFloatTarget) }.onFailure { cont.resumeWithException(it) } }
     }
