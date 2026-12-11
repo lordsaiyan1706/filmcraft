@@ -45,7 +45,12 @@ Still unverified:
   against real S25U photographs. Expect revisions.
 * Kelvin white balance without HAL CCT support (pre-Android 16 or unsupported HAL) uses HAL
   daylight and assumes it is 5500 K; the result is approximate and flagged `WB≈` in the viewfinder.
-* sRGB output only. Display P3 is planned.
+* Display P3 (optional): the viewfinder shows sRGB, so colours beyond sRGB are clipped there but not
+  in the photo. Apps and screens without colour management show P3 JPEGs slightly desaturated.
+* Night mode is the vendor's extension: its exposure, noise reduction and tone are Samsung's
+  (FilmCraft applies the look on top); no RAW, manual exposure, HDR or flash; zoom only if the
+  extension accepts it; processing may take several seconds.
+* 10-bit HLG capture is not used (deferred; the RAW paths provide the highlight headroom).
 * No clarity/local contrast stage yet (the recipe schema reserves it; it has no effect and is
   not shown in the UI).
 * **Multi-frame HDR (beta, off by default)** merges the camera's processed YUV frames (not RAW),

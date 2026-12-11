@@ -22,6 +22,8 @@ data class SourceInfo(
     val bytes: Long = 0,
     /** Extra underexposure of an HDR burst (EV), lifted back on re-render. */
     val extraLiftEv: Double = 0.0,
+    /** Source pixels are Display P3 (wide colour capture). */
+    val wideColor: Boolean = false,
 )
 
 /**

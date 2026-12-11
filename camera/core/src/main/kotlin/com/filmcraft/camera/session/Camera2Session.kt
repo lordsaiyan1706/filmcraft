@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraExtensionSession
+import android.hardware.camera2.params.ExtensionSessionConfiguration
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
@@ -80,6 +82,15 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
 
     /** Zero-shutter-lag ring (multi-frame HDR): full-res frames streamed while framing. */
     private val ring = ZslRing<Image>(ZSL_CAPACITY) { runCatching { it.close() } }
+    /** Vendor extension session (Night), used instead of [session] when running. */
+    private var extSession: CameraExtensionSession? = null
+    private var extKeys: Set<CaptureRequest.Key<*>> = emptySet()
+    /** The extension still being waited for (images arrive without a matching timestamp). */
+    @Volatile private var extStill: CompletableDeferred<Image>? = null
+    private val _extensionProgress = MutableStateFlow<Int?>(null)
+    /** Progress (0..100) of an extension still being processed, when the camera reports it. */
+    val extensionProgress: StateFlow<Int?> = _extensionProgress.asStateFlow()
+
     @Volatile private var zslMode = ZslMode.OFF
     private val zslEnabled: Boolean get() = zslMode != ZslMode.OFF
 
@@ -124,7 +135,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             device = dev
             characteristics = manager.getCameraCharacteristics(newSpec.lens.openCameraId)
             spec = newSpec
-            val streams = configure(dev, newSpec)
+            val streams = if (newSpec.extension != null) configureExtension(dev, newSpec, newSpec.extension) else configure(dev, newSpec)
             _state.value = SessionState.Active(newSpec.lens.key, newSpec.lens.openCameraId, streams)
             plan?.let { startRepeating(it) }
             streams
@@ -146,7 +157,11 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
 
     /** Chooses what the zero-shutter-lag ring holds (RAW requires a configured RAW stream). */
     fun setZsl(mode: ZslMode) {
-        val effective = if (mode == ZslMode.RAW && rawReader == null) ZslMode.YUV else mode
+        val effective = when {
+            extSession != null -> ZslMode.OFF
+            mode == ZslMode.RAW && rawReader == null -> ZslMode.YUV
+            else -> mode
+        }
         if (effective == zslMode) return
         zslMode = effective
         handler.post {
@@ -306,7 +321,9 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             add(Attempt(null, null, null, "${tag}preview only"))
         }.distinct()
         val notes = mutableListOf<String>()
-        for (a in attempts) {
+        // Each stream layout is tried in Display P3 first when asked, then in the default sRGB.
+        val colourOptions = if (s.displayP3) listOf(true, false) else listOf(false)
+        for (a in attempts) for (p3 in colourOptions) {
             val yuvR = a.yuv?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.YUV_420_888, YUV_MAX_IMAGES) }
             val rawR = a.raw?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.RAW_SENSOR, RAW_MAX_IMAGES) }
             fun out(surface: Surface) = OutputConfiguration(surface).apply { a.physicalId?.let { setPhysicalCameraId(it) } }
@@ -316,7 +333,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                 rawR?.let { add(out(it.surface)) }
             }
             val ok = try {
-                val created = createSession(dev, outputs)
+                val created = createSession(dev, outputs, p3)
                 session = created
                 true
             } catch (t: Throwable) {
@@ -330,14 +347,70 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                 physicalId = a.physicalId
                 physicalCharacteristics = a.physicalId?.let { runCatching { manager.getCameraCharacteristics(it) }.getOrNull() }
                 if (a.label != "requested" && a.label != "lens forced") notes += "Streams: ${a.label}"
-                return ConfiguredStreams(s.previewSize, a.yuv, a.raw, notes, a.physicalId)
+                if (s.displayP3 && !p3) notes += "Wide colour (Display P3) not available with this configuration; using sRGB"
+                return ConfiguredStreams(s.previewSize, a.yuv, a.raw, notes, a.physicalId, displayP3 = p3)
             }
             yuvR?.close(); rawR?.close()
         }
         throw IllegalStateException("No supported stream configuration")
     }
 
-    private suspend fun createSession(dev: CameraDevice, outputs: List<OutputConfiguration>): CameraCaptureSession =
+    /** Whether the running extension accepts zoom-ratio requests (lens changes on a logical camera). */
+    val extensionAcceptsZoom: Boolean get() = CaptureRequest.CONTROL_ZOOM_RATIO in extKeys
+
+    /** Sizes [extension] supports on [cameraId], or null if the camera does not offer it. */
+    fun extensionSizes(cameraId: String, extension: Int): ExtensionSizes? = runCatching {
+        val ec = manager.getCameraExtensionCharacteristics(cameraId)
+        if (extension !in ec.supportedExtensions) return null
+        ExtensionSizes(
+            ec.getExtensionSupportedSizes(extension, android.graphics.SurfaceTexture::class.java).map { SizeI(it.width, it.height) },
+            ec.getExtensionSupportedSizes(extension, ImageFormat.YUV_420_888).map { SizeI(it.width, it.height) },
+        )
+    }.getOrNull()
+
+    private suspend fun configureExtension(dev: CameraDevice, s: SessionSpec, extension: Int): ConfiguredStreams {
+        val ec = manager.getCameraExtensionCharacteristics(s.lens.openCameraId)
+        val yuvSize = s.yuvSize ?: error("Extension needs a YUV still size")
+        val yuvR = ImageReader.newInstance(yuvSize.width, yuvSize.height, ImageFormat.YUV_420_888, 2)
+        val outputs = listOf(OutputConfiguration(s.previewSurface), OutputConfiguration(yuvR.surface))
+        val created = try {
+            suspendCancellableCoroutine<CameraExtensionSession> { cont ->
+                val config = ExtensionSessionConfiguration(extension, outputs, executor, object : CameraExtensionSession.StateCallback() {
+                    override fun onConfigured(session: CameraExtensionSession) { if (cont.isActive) cont.resume(session) }
+                    override fun onConfigureFailed(session: CameraExtensionSession) {
+                        if (cont.isActive) cont.resumeWithException(IllegalStateException("Night mode could not be started"))
+                    }
+                })
+                try { dev.createExtensionSession(config) } catch (t: Throwable) { if (cont.isActive) cont.resumeWithException(t) }
+            }
+        } catch (t: Throwable) {
+            yuvR.close(); throw t
+        }
+        extSession = created
+        extKeys = runCatching { ec.getAvailableCaptureRequestKeys(extension) }.getOrDefault(emptySet())
+        yuvR.setOnImageAvailableListener({ r -> drain(r, ::routeYuv) }, handler)
+        yuvReader = yuvR
+        return ConfiguredStreams(s.previewSize, yuvSize, null, emptyList(), extension = extension)
+    }
+
+    /** Copies only the keys the extension accepts from a fully planned request. */
+    @Suppress("UNCHECKED_CAST")
+    private fun extensionRequest(dev: CameraDevice, template: Int, p: RequestPlan, target: Surface): CaptureRequest {
+        val full = dev.createCaptureRequest(template).apply { addTarget(target); RequestApplier.apply(this, p) }.build()
+        val b = dev.createCaptureRequest(template)
+        b.addTarget(target)
+        for (k in extKeys) full.get(k)?.let { b.set(k as CaptureRequest.Key<Any>, it) }
+        return b.build()
+    }
+
+    private val extensionCallback = object : CameraExtensionSession.ExtensionCaptureCallback() {
+        override fun onCaptureResultAvailable(session: CameraExtensionSession, request: CaptureRequest, result: TotalCaptureResult) {
+            liveFrom(result)
+        }
+        override fun onCaptureStarted(session: CameraExtensionSession, request: CaptureRequest, timestamp: Long) { countFrame() }
+    }
+
+    private suspend fun createSession(dev: CameraDevice, outputs: List<OutputConfiguration>, displayP3: Boolean = false): CameraCaptureSession =
         suspendCancellableCoroutine { cont ->
             val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) { if (cont.isActive) cont.resume(session) }
@@ -345,6 +418,11 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                     if (cont.isActive) cont.resumeWithException(IllegalStateException("onConfigureFailed"))
                 }
             })
+            if (displayP3) {
+                try { config.setColorSpace(android.graphics.ColorSpace.Named.DISPLAY_P3) } catch (t: Throwable) {
+                    cont.resumeWithException(IllegalStateException("Display P3 not settable: ${t.message}")); return@suspendCancellableCoroutine
+                }
+            }
             try {
                 val supported = runCatching { dev.isSessionConfigurationSupported(config) }.getOrDefault(true)
                 if (!supported) {
@@ -358,6 +436,13 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         }
 
     private fun startRepeating(p: RequestPlan) {
+        extSession?.let { es ->
+            val dev = device ?: return
+            val sp = spec ?: return
+            runCatching { es.setRepeatingRequest(extensionRequest(dev, CameraDevice.TEMPLATE_PREVIEW, p, sp.previewSurface), executor, extensionCallback) }
+                .onFailure { Log.w(TAG, "extension repeating failed: ${it.message}") }
+            return
+        }
         val dev = device ?: return
         val ses = session ?: return
         val s = spec ?: return
@@ -424,13 +509,22 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                     )
                 }
             }
-            val now = SystemClock.elapsedRealtime()
-            if (fpsWindowStart == 0L) fpsWindowStart = now
-            fpsFrames++
-            if (now - fpsWindowStart >= 1000) {
-                lastFps = fpsFrames * 1000f / (now - fpsWindowStart)
-                fpsFrames = 0; fpsWindowStart = now
-            }
+            countFrame()
+            liveFrom(result)
+        }
+    }
+
+    private fun countFrame() {
+        val now = SystemClock.elapsedRealtime()
+        if (fpsWindowStart == 0L) fpsWindowStart = now
+        fpsFrames++
+        if (now - fpsWindowStart >= 1000) {
+            lastFps = fpsFrames * 1000f / (now - fpsWindowStart)
+            fpsFrames = 0; fpsWindowStart = now
+        }
+    }
+
+    private fun liveFrom(result: CaptureResult) {
             if (++frameCounter % LIVE_EVERY_N_FRAMES != 0) return
             _live.value = LiveMetadata(
                 iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
@@ -449,7 +543,6 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                 cameraFps = lastFps,
                 aeCompensationIndex = result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION) ?: 0,
             )
-        }
     }
 
     /**
@@ -462,6 +555,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         saveDng: Boolean, rawData: Boolean = false,
     ): CapturedStill =
         mutex.withLock {
+            extSession?.let { es -> return@withLock captureExtension(es, stillPlan, rotationDegrees, lensLabel, equivalentFocal) }
             val t0 = SystemClock.elapsedRealtime()
             val dev = device ?: error("Camera not open")
             val ses = session ?: error("Session not configured")
@@ -563,6 +657,49 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             }
         }
 
+    /** Still through the vendor extension (e.g. Night): the camera's own multi-frame processing. */
+    private suspend fun captureExtension(
+        es: CameraExtensionSession, stillPlan: RequestPlan, rotationDegrees: Int, lensLabel: String, equivalentFocal: Float?,
+    ): CapturedStill {
+        val t0 = SystemClock.elapsedRealtime()
+        val dev = device ?: error("Camera not open")
+        val yuvR = yuvReader ?: error("Still stream not available")
+        val s = spec!!
+        val image = CompletableDeferred<Image>()
+        val failed = CompletableDeferred<Unit>()
+        var stillResult: TotalCaptureResult? = null
+        extStill = image
+        _extensionProgress.value = 0
+        try {
+            es.capture(extensionRequest(dev, CameraDevice.TEMPLATE_STILL_CAPTURE, stillPlan, yuvR.surface), executor, object : CameraExtensionSession.ExtensionCaptureCallback() {
+                override fun onCaptureFailed(session: CameraExtensionSession, request: CaptureRequest) { failed.complete(Unit) }
+                override fun onCaptureResultAvailable(session: CameraExtensionSession, request: CaptureRequest, result: TotalCaptureResult) { stillResult = result }
+                override fun onCaptureProcessProgressed(session: CameraExtensionSession, request: CaptureRequest, progress: Int) { _extensionProgress.value = progress }
+            })
+            val img = withTimeout(EXTENSION_TIMEOUT_MS) {
+                kotlinx.coroutines.selects.select<Image> {
+                    image.onAwait { it }
+                    failed.onAwait { throw IllegalStateException("Night capture failed") }
+                }
+            }
+            val frame = try { withContext(Dispatchers.Default) { copyYuv(img) } } finally { img.close() }
+            val r = stillResult
+            val live = _live.value
+            val meta = CaptureMetadata(
+                timestampNs = 0, wallTimeMs = System.currentTimeMillis(), cameraId = s.lens.openCameraId, physicalId = live.activePhysicalId,
+                lensLabel = lensLabel, iso = r?.get(CaptureResult.SENSOR_SENSITIVITY) ?: live.iso,
+                exposureTimeNs = r?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: live.exposureTimeNs,
+                focalLengthMm = live.focalLengthMm, equivalentFocalMm = equivalentFocal, aperture = live.aperture,
+                focusDistance = live.focusDistance, flashFired = false, rotationDegrees = rotationDegrees,
+                mirror = s.module.facing == com.filmcraft.camera.capabilities.Facing.FRONT, appliedDrStops = 0,
+            )
+            return CapturedStill(frame, null, meta, SystemClock.elapsedRealtime() - t0)
+        } finally {
+            extStill = null
+            _extensionProgress.value = null
+        }
+    }
+
     private suspend fun runPrecapture(dev: CameraDevice, ses: CameraCaptureSession, s: SessionSpec, p: RequestPlan) {
         val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
         b.addTarget(s.previewSurface)
@@ -596,7 +733,14 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         rawReader?.let { r -> drain(r, ::routeRaw) }
     }
 
-    private fun routeYuv(img: Image) { if (zslMode == ZslMode.YUV) ring.putFrame(img.timestamp, img) else pendingImages.put(img.timestamp, img) }
+    private fun routeYuv(img: Image) {
+        if (extSession != null) {
+            val d = extStill
+            if (d == null || !d.complete(img)) img.close()
+            return
+        }
+        if (zslMode == ZslMode.YUV) ring.putFrame(img.timestamp, img) else pendingImages.put(img.timestamp, img)
+    }
     private fun routeRaw(img: Image) { if (zslMode == ZslMode.RAW) ring.putFrame(img.timestamp, img) else pendingRaw.put(img.timestamp, img) }
 
     private fun writeDng(image: Image, result: CaptureResult, sensor: CameraCharacteristics?, rotation: Int): ByteArray {
@@ -619,6 +763,9 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
     }
 
     private fun closeLocked() {
+        runCatching { extSession?.close() }
+        extSession = null; extKeys = emptySet()
+        extStill?.cancel(); extStill = null
         runCatching { session?.close() }
         runCatching { device?.close() }
         session = null; device = null; spec = null
@@ -661,6 +808,8 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         private const val ZSL_CAPACITY = 6
         private const val YUV_MAX_IMAGES = ZSL_CAPACITY + 4
         private const val ZSL_TAG = "filmcraft.zsl"
+        /** Vendor night processing can take several seconds. */
+        private const val EXTENSION_TIMEOUT_MS = 20_000L
         /** RAW ring frames plus buffers in flight (RAW ZSL); 2 suffice otherwise but the stream is shared. */
         private const val RAW_MAX_IMAGES = ZSL_CAPACITY + 4
         private const val LIVE_EVERY_N_FRAMES = 2

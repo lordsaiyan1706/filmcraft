@@ -90,6 +90,15 @@ The GPU checks also run as instrumented tests (no camera needed):
 4. Self-test: **HDR merge (GPU vs reference)** must PASS; **HDR (last photo)** lists what was
    merged (diagnostics only — the camera itself does not show frame counts).
 
+## Phase 8 checks (0.10.0)
+1. **Night:** in a dark room tap **NIGHT** (shown only if the camera offers it). The viewfinder
+   restarts; take a photo holding still — "NIGHT · HOLD STILL n%" shows progress, then "Saved".
+   Compare with the same scene with Night off (and with HDR ON). Try 3×/5×: if Night cannot zoom,
+   the app says so.
+2. **Wide colour:** Settings → Capture → **Wide colour (Display P3)**. Shoot saturated flowers,
+   neon or a red/green object; view the JPEG in Samsung Gallery (colour-managed): colours beyond
+   sRGB should look richer than the same shot with the option off.
+
 ## RAW HDR checks (0.9.0, beta)
 1. Turn on **Develop photos from RAW (beta)** and set **HDR ON**. Shoot a high-contrast and a dim
    scene; the shutter stays instant.

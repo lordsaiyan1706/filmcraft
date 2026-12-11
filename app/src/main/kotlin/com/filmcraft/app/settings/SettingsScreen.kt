@@ -60,6 +60,15 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
         )
         Section("CAPTURE")
         Toggle("Save RAW (DNG) alongside JPEG", s.rawEnabled, enabled = ui.rawAvailable) { v -> vm.updateSettings { it.copy(rawEnabled = v) } }
+        Toggle("Wide colour (Display P3)", s.wideColor, enabled = ui.module?.colorSpaceProfiles?.contains("DISPLAY_P3") == true) { v ->
+            vm.updateSettings { it.copy(wideColor = v) }
+        }
+        Text(
+            "Captures and saves photos in Display P3, keeping saturated colours that sRGB clips. The JPEG carries a P3 " +
+                "colour profile. The viewfinder shows sRGB, so colours beyond sRGB look clipped there but not in the photo." +
+                if (s.wideColor && !ui.wideColorActive) " (Requested, but the current camera configuration uses sRGB.)" else "",
+            style = FcType.Caption,
+        )
         Toggle("Force tele lenses (3×, 5×)", s.forceLenses) { v -> vm.updateSettings { it.copy(forceLenses = v) } }
         Text(
             "On: 3× and 5× always use their own sensors, also with RAW. Off: the camera chooses the sensor " +

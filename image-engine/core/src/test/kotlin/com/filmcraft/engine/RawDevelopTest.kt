@@ -178,3 +178,27 @@ class RawBurstTest {
         assertTrue(out.all { it in 0.0..1.0 })
     }
 }
+
+class RawWideColourTest {
+    /** A P3 green outside sRGB survives RAW development when the matrix targets P3 (no clipping). */
+    @Test fun p3MatrixKeepsColoursOutsideSrgb() {
+        val w = 16; val h = 12
+        val ccm = Mat3.of(1.6, -0.45, -0.15, -0.25, 1.5, -0.25, 0.05, -0.55, 1.5)
+        val srgbToP3 = com.filmcraft.engine.color.RgbColorSpace.SRGB.conversionTo(com.filmcraft.engine.color.RgbColorSpace.DISPLAY_P3)
+        val p3ToSrgb = srgbToP3.inverse()
+        val p3Green = doubleArrayOf(0.05, 0.5, 0.05) // linear P3, outside sRGB
+        val asSrgb = p3ToSrgb.apply(p3Green[0], p3Green[1], p3Green[2])
+        assertTrue("test colour must be outside sRGB", asSrgb.any { it < 0 })
+        val srgbMeta = RawMetadata(w, h, CfaPattern.RGGB, floatArrayOf(64f, 64f, 64f, 64f), 4095f, floatArrayOf(1.8f, 1f, 1f, 1.6f), ccm)
+        // Camera RGB is positive for this colour; build the mosaic through the sRGB model.
+        val scene = DoubleArray(w * h * 3) { asSrgb[it % 3] }
+        val mosaic = SyntheticRaw.mosaic(scene, srgbMeta)
+        val p3Meta = RawMetadata(w, h, srgbMeta.cfa, srgbMeta.black, srgbMeta.white, srgbMeta.wbGains, srgbToP3 * ccm)
+        val p3Out = RawDevelop.develop(mosaic, p3Meta, 1.0, DenoiseParams(0.0, 0.0))
+        val srgbOut = RawDevelop.develop(mosaic, srgbMeta, 1.0, DenoiseParams(0.0, 0.0))
+        val c = (6 * w + 8) * 3
+        // In P3 the red/blue channels stay above zero (colour kept); in sRGB they clip to zero.
+        assertTrue("P3 keeps red: ${p3Out[c]}", p3Out[c] > 0.05)
+        assertEquals(0.0, srgbOut[c], 1e-9)
+    }
+}

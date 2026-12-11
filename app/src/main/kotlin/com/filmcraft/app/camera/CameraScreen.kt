@@ -244,6 +244,7 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderInf
 private fun StatusBadges(ui: CameraUiState, vf: ViewfinderInfo, modifier: Modifier) {
     val badges = buildList {
         if (ui.compare) add("BEFORE (NO RECIPE)")
+        if (ui.night) add(ui.nightProgress?.let { "NIGHT · HOLD STILL ${it}%" } ?: "NIGHT")
         if (ui.controls.aeLock) add("AE-L")
         if (ui.controls.awbLock) add("AWB-L")
         if (ui.processing > 0) add("SAVING ${ui.processing}")
@@ -291,16 +292,17 @@ private fun ControlDeck(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderIn
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (ui.nightAvailable || ui.night) FcChip("NIGHT", ui.night, vm::toggleNight)
             FcChip("AUTO", !manual, { vm.setExposureMode(ExposureMode.AUTO) })
-            FcChip("MANUAL", manual, { vm.setExposureMode(ExposureMode.MANUAL) }, enabled = module?.supportsManualSensor == true)
-            FcChip("FLASH ${c.flash.label.uppercase()}", c.flash != FlashMode.OFF, vm::cycleFlash, enabled = module?.flashAvailable == true)
+            FcChip("MANUAL", manual, { vm.setExposureMode(ExposureMode.MANUAL) }, enabled = module?.supportsManualSensor == true && !ui.night)
+            FcChip("FLASH ${c.flash.label.uppercase()}", c.flash != FlashMode.OFF, vm::cycleFlash, enabled = module?.flashAvailable == true && !ui.night)
             FcChip(c.metering.label.uppercase(), c.metering != com.filmcraft.camera.controls.Metering.MULTI, vm::cycleMetering, enabled = !manual)
             FcChip("AE-L", c.aeLock, { vm.updateControls { it.copy(aeLock = !it.aeLock) } }, enabled = !manual && module?.aeLockAvailable == true)
             FcChip("AWB-L", c.awbLock, { vm.updateControls { it.copy(awbLock = !it.awbLock) } }, enabled = module?.awbLockAvailable == true)
             FcChip(
                 "HDR ${ui.settings.hdrMode}", ui.settings.hdrMode != "OFF",
                 { vm.updateSettings { it.copy(hdrMode = when (it.hdrMode) { "OFF" -> "AUTO"; "AUTO" -> "ON"; else -> "OFF" }) } },
-                enabled = ui.rawDevelopmentAvailable && c.flash == FlashMode.OFF,
+                enabled = ui.rawDevelopmentAvailable && c.flash == FlashMode.OFF && !ui.night,
             )
             FcChip("RAW", ui.settings.rawEnabled && ui.rawAvailable, { vm.updateSettings { it.copy(rawEnabled = !it.rawEnabled) } }, enabled = ui.rawAvailable)
         }

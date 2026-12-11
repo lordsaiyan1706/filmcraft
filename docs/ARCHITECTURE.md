@@ -255,6 +255,25 @@ the shutter:
 The reference chain (`RawQuad`, `BurstMerge.mergeChannels`, `RawDevelop.developMerged`,
 `LocalTone`) is checked against the GPU in the self-test ("RAW HDR merge").
 
+### Phase 8: Night extension and wide colour
+**Night.** Samsung exposes a NIGHT Camera2 extension. In Night mode the camera is opened as a
+`CameraExtensionSession` (preview + YUV still sizes from `CameraExtensionCharacteristics`); only
+the extension's available request keys are sent; the still is the vendor's multi-frame night
+result as YUV, which FilmCraft finishes with the recipe LUT/grain exactly like any capture.
+RAW, manual exposure, HDR/ZSL, DR underexposure and flash are off in Night (an extension session
+does not offer them). Processing progress is shown when the camera reports it (Android 14+).
+
+**Display P3.** With "Wide colour" on, the capture session requests `ColorSpace.Named.DISPLAY_P3`
+(falls back to sRGB per stream layout if the HAL refuses). Frames are then P3-encoded: the
+viewfinder look reads P3 and outputs sRGB for the display; the still look reads and writes P3 and
+the JPEG carries a P3 ICC profile (bitmap colour space) with EXIF ColorSpace "uncalibrated". RAW
+development multiplies the camera's colour matrix by sRGB→P3 so wide colours never pass through
+an sRGB clamp. Kept sources remember their colour space for re-rendering.
+
+**10-bit HLG — deferred.** HLG10 frames are scene-referred 10-bit; using them needs a third
+development path (HLG decode + tone rendering) in front of the engine. The RAW paths already give
+the highlight headroom HLG would add, are validated on the device, and cost less to maintain.
+
 ### Gallery and re-rendering (phase 7)
 Every capture also keeps an app-private **source**: the same development (ISP or RAW) rendered
 without the recipe, JPEG q95, with its capture facts (`SourceStore`, budget 0/1/3 GB, oldest
@@ -302,4 +321,4 @@ never modified, and deletion always goes through Android's own confirmation.
 | 5 | Recipe editor with live preview (fast 33³ LUT while dragging, 65³ when idle and for every photo), hold-to-compare, user library (favourites, duplicate, rename, delete), `.fcrecipe` import/export, disk LUT cache, recipe noise-reduction mapped to HAL modes | done (host-tested; device check pending) |
 | 6 | Multi-frame HDR/noise merge (beta): zero-shutter-lag ring, sharpest reference, tile alignment, robust GPU merge, recipe-aware local tone mapping; RAW-domain merge when RAW development is on | done (host-tested; device check pending) |
 | 7 | In-app gallery: grid, photo view with before/after wipe, re-render with another recipe (live preview, saved as a new `_rN` file with the original's EXIF), share/open/delete (system-confirmed); app-private sources with a size budget | done (host-tested; device check pending) |
-| 8 | Night extension (exposed on S25U), 10-bit HLG capture for highlight headroom, Display P3 output. (200 MP: not exposed to apps on S25U — dropped) | |
+| 8 | Night extension (vendor multi-frame result + FilmCraft look), Display P3 wide colour (capture, engine, RAW matrix, JPEG ICC, gallery). 10-bit HLG deferred (see below). 200 MP not exposed on S25U — dropped | done (host-tested; device check pending) |

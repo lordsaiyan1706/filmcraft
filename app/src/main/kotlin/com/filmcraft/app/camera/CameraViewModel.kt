@@ -35,6 +35,9 @@ import com.filmcraft.camera.session.Camera2Session
 import com.filmcraft.camera.session.CapturedStill
 import com.filmcraft.camera.session.SessionSpec
 import com.filmcraft.camera.session.PhysicalTarget
+import com.filmcraft.camera.session.ExtensionSizes
+import android.hardware.camera2.CameraExtensionCharacteristics
+import com.filmcraft.recipe.DynamicRange
 import com.filmcraft.camera.session.SessionState
 import com.filmcraft.camera.session.LensCheck
 import com.filmcraft.camera.session.LensVerifier
@@ -61,6 +64,8 @@ import com.filmcraft.camera.session.RawBurstCapture
 import com.filmcraft.camera.session.ZslMode
 import com.filmcraft.camera.session.YuvFrame
 import com.filmcraft.engine.raw.RawQuad
+import com.filmcraft.engine.raw.RawMetadata
+import com.filmcraft.engine.color.RgbColorSpace
 import com.filmcraft.engine.hdr.BurstMerge
 import com.filmcraft.recipe.BuiltInRecipes
 import com.filmcraft.recipe.HalAwb
@@ -177,6 +182,7 @@ class CameraViewModel @Inject constructor(
         }
         viewModelScope.launch { rawGpu = runCatching { still.supportsRaw() }.getOrDefault(false); _ui.update { it.copy(rawDevelopmentAvailable = rawGpu) } }
         viewModelScope.launch(Dispatchers.Default) { shutterFeedback.prepare() }
+        viewModelScope.launch { session.extensionProgress.collect { p -> _ui.update { it.copy(nightProgress = p) } } }
         viewModelScope.launch { loadLenses() }
         viewModelScope.launch { samplePerformance() }
         viewModelScope.launch {
@@ -244,7 +250,7 @@ class CameraViewModel @Inject constructor(
         // Zoom-only switch on the same logical camera; a forced lens needs its streams rebound.
         val sameDevice = lens.openCameraId == openedCameraId && lens.strategy == LensStrategy.LOGICAL_ZOOM &&
             _ui.value.activeLens?.strategy == LensStrategy.LOGICAL_ZOOM && _ui.value.session is SessionState.Active &&
-            !lensForced && !wantsForcedLens(lens)
+            !lensForced && !wantsForcedLens(lens) && !_ui.value.night
         _ui.update { it.copy(activeLens = lens, controls = it.controls.copy(focus = FocusMode.Continuous)) }
         startLensCheck(lens)
         viewModelScope.launch { settingsRepo.update { it.copy(lastLensKey = lens.key) } }
@@ -287,6 +293,14 @@ class CameraViewModel @Inject constructor(
 
     private suspend fun openLens(lens: LensOption) {
         val module = capabilities.module(lens.openCameraId) ?: error("Unknown camera ${lens.openCameraId}")
+        val nightSizes = withContext(Dispatchers.IO) { session.extensionSizes(lens.openCameraId, CameraExtensionCharacteristics.EXTENSION_NIGHT) }
+            ?.takeIf { it.yuv.isNotEmpty() && it.preview.isNotEmpty() }
+        _ui.update { it.copy(nightAvailable = nightSizes != null) }
+        if (_ui.value.night && nightSizes == null) {
+            _ui.update { it.copy(night = false) }
+            notify("Night is not available on this lens", 3000)
+        }
+        if (_ui.value.night && nightSizes != null) { openNight(lens, module, nightSizes); return }
         val st = preview.cameraTexture()
         val previewSize = choosePreviewSize(module)
         val rotated = module.sensorOrientation % 180 != 0
@@ -310,7 +324,10 @@ class CameraViewModel @Inject constructor(
         lensForced = physical != null // assume success while opening; corrected below
         // Plan first so the session starts streaming with the right settings.
         refresh(applyNow = true)
-        val streams = session.open(SessionSpec(lens, module, surface, previewSize, yuv, raw, physical))
+        val wantP3 = settings.wideColor && "DISPLAY_P3" in module.colorSpaceProfiles
+        val streams = session.open(SessionSpec(lens, module, surface, previewSize, yuv, raw, physical, displayP3 = wantP3))
+        wideColorActive = streams.displayP3
+        _ui.update { it.copy(wideColorActive = streams.displayP3) }
         openedCameraId = lens.openCameraId
         lensForced = streams.physicalId != null && streams.physicalId == lens.sensorId
         if (lensForced) {
@@ -320,6 +337,38 @@ class CameraViewModel @Inject constructor(
         } else if (lensVerifier?.lensKey != lens.key) startLensCheck(lens)
         if (streams.notes.isNotEmpty()) notify(streams.notes.joinToString(), 5000)
         refresh()
+    }
+
+    /** Opens [lens] in the vendor Night extension: Samsung's multi-frame result, our look on top. */
+    private suspend fun openNight(lens: LensOption, module: CameraModule, sizes: ExtensionSizes) {
+        val st = preview.cameraTexture()
+        fun pick(list: List<SizeI>, maxW: Int) = list.filter { abs(it.aspect - 4.0 / 3.0) < 0.01 && it.width <= maxW }.maxByOrNull { it.pixels }
+            ?: list.filter { it.width <= maxW }.maxByOrNull { it.pixels } ?: list.minBy { it.pixels }
+        val previewSize = pick(sizes.preview, 1920)
+        val yuv = pick(sizes.yuv, Int.MAX_VALUE)
+        val rotated = module.sensorOrientation % 180 != 0
+        st.setDefaultBufferSize(previewSize.width, previewSize.height)
+        preview.setInput(previewSize.width, previewSize.height, rotated)
+        val surface = cameraSurface ?: Surface(st).also { cameraSurface = it }
+        lensForced = false; wideColorActive = false
+        _ui.update { it.copy(module = module, rawAvailable = false, wideColorActive = false, previewAspect = previewAspect(previewSize, rotated)) }
+        refresh(applyNow = true)
+        session.open(SessionSpec(lens, module, surface, previewSize, yuv, null, extension = CameraExtensionCharacteristics.EXTENSION_NIGHT))
+        openedCameraId = lens.openCameraId
+        lensVerifier = null
+        _ui.update { it.copy(lensCheck = LensCheck.Direct) }
+        if (lens.strategy == LensStrategy.LOGICAL_ZOOM && kotlin.math.abs(lens.zoomRatio - 1f) > 0.05f && !session.extensionAcceptsZoom) {
+            notify("Night on this camera does not accept zoom: it shoots at 1×", 4000)
+        }
+        refresh()
+    }
+
+    /** Switches Night mode (reopens the camera). */
+    fun toggleNight() {
+        if (!_ui.value.nightAvailable && !_ui.value.night) return
+        _ui.update { it.copy(night = !it.night, controls = it.controls.copy(exposureMode = ExposureMode.AUTO, flash = FlashMode.OFF), manualParam = null) }
+        openedCameraId = null
+        ensureOpen(force = true)
     }
 
     private fun previewAspect(size: SizeI, rotated: Boolean): Float =
@@ -364,6 +413,10 @@ class CameraViewModel @Inject constructor(
         if (settingsLoaded && prev.rawProcessing != s.rawProcessing) {
             notify(if (s.rawProcessing) "RAW development on (beta): photos are developed from sensor data" else "RAW development off")
         }
+        if (settingsLoaded && prev.wideColor != s.wideColor && openedCameraId != null) {
+            openedCameraId = null
+            ensureOpen(force = true)
+        }
         // Changing lens forcing only matters (and reopens) when the current lens is affected.
         if (settingsLoaded && prev.forceLenses != s.forceLenses && openedCameraId != null) {
             val lens = _ui.value.activeLens
@@ -405,6 +458,31 @@ class CameraViewModel @Inject constructor(
      * (recipe, applied DR or engine-side WB), re-bakes the LUT. Plan and LUT are applied together
      * so the preview never shows a DR exposure shift without its matching compensation.
      */
+    /** True while the camera delivers Display P3 (wide colour) frames. */
+    private var wideColorActive = false
+    private val inputSpace get() = if (wideColorActive) RgbColorSpace.DISPLAY_P3 else RgbColorSpace.SRGB
+
+    /** Still look for wide colour: P3 in and P3 out (the viewfinder look outputs sRGB for the display). */
+    private suspend fun stillLut(pair: Applied): Lut3D {
+        if (!wideColorActive) return pair.look.lut
+        val compiled = RecipeCompiler.compile(
+            pair.recipe,
+            RenderContext(appliedDrStops = pair.plan.appliedDrStops, engineWb = _ui.value.wbPlan?.engineCorrection,
+                inputSpace = RgbColorSpace.DISPLAY_P3, outputSpace = RgbColorSpace.DISPLAY_P3),
+        )
+        val key = lutCache.key(compiled.color, Lut3D.DEFAULT_SIZE)
+        return withContext(Dispatchers.IO) { lutCache.get(key, Lut3D.DEFAULT_SIZE) }
+            ?: withContext(Dispatchers.Default) { LutBaker.bake(compiled.color, Lut3D.DEFAULT_SIZE, threads = BAKE_THREADS) }.also { l ->
+                withContext(Dispatchers.IO) { lutCache.put(key, l) }
+            }
+    }
+
+    /** RAW development metadata for the active output: wide colour converts the matrix to P3. */
+    private fun devMeta(m: RawMetadata): RawMetadata = if (!wideColorActive) m else RawMetadata(
+        m.width, m.height, m.cfa, m.black, m.white, m.wbGains,
+        RgbColorSpace.SRGB.conversionTo(RgbColorSpace.DISPLAY_P3) * m.ccm, m.noise, m.shading,
+    )
+
     /** True while every stream is bound to the selected lens's physical sensor. */
     private var lensForced = false
 
@@ -437,7 +515,8 @@ class CameraViewModel @Inject constructor(
         }
         val plan = RequestPlanner.plan(
             module, st.controls,
-            RecipeCaptureInputs(recipe.dynamicRange, recipe.exposureBias, wb, recipe.texture.noiseReduction, HdrPlanner.extraStops(hdrMode(st))), mapper,
+            if (st.night) RecipeCaptureInputs(DynamicRange.DR100, recipe.exposureBias, wb, recipe.texture.noiseReduction, 0)
+            else RecipeCaptureInputs(recipe.dynamicRange, recipe.exposureBias, wb, recipe.texture.noiseReduction, HdrPlanner.extraStops(hdrMode(st))), mapper,
             zoomRatio = if (lens.strategy == LensStrategy.LOGICAL_ZOOM) currentZoom(lens) else null,
         )
         _ui.update { it.copy(plan = plan, wbPlan = wb) }
@@ -449,7 +528,7 @@ class CameraViewModel @Inject constructor(
             },
         )
         // Compiling is cheap (validation + parameter mapping); baking is not.
-        val compiled = RecipeCompiler.compile(recipe, RenderContext(appliedDrStops = plan.appliedDrStops, engineWb = wb.engineCorrection))
+        val compiled = RecipeCompiler.compile(recipe, RenderContext(appliedDrStops = plan.appliedDrStops, engineWb = wb.engineCorrection, inputSpace = inputSpace))
         val key = LookKey(compiled.color, compiled.spatial)
         val cached = lookCache
         if (cached != null && cached.key == key) {
@@ -667,8 +746,9 @@ class CameraViewModel @Inject constructor(
         val t0 = SystemClock.elapsedRealtime()
         val orientation = deviceOrientation
         val rotation = stillRotation(module.sensorOrientation, orientation, module.facing)
-        val saveDng = st.settings.rawEnabled && st.rawAvailable
-        val rawDev = st.settings.rawProcessing && st.rawAvailable && rawGpu
+        val saveDng = st.settings.rawEnabled && st.rawAvailable && !st.night
+        val rawDev = st.settings.rawProcessing && st.rawAvailable && rawGpu && !st.night
+        if (st.night) notify("Night: hold still", 2500)
         val hdr = hdrMode(st)
         viewModelScope.launch {
             var burst: BurstCapture? = null
@@ -715,7 +795,7 @@ class CameraViewModel @Inject constructor(
     private fun hdrMode(st: CameraUiState): HdrMode {
         val mode = runCatching { HdrMode.valueOf(st.settings.hdrMode) }.getOrDefault(HdrMode.OFF)
         val m = st.module ?: return HdrMode.OFF
-        if (mode == HdrMode.OFF || st.controls.flash != FlashMode.OFF || !rawGpu || m.stream(Fmt.YUV_420_888) == null) return HdrMode.OFF
+        if (mode == HdrMode.OFF || st.night || st.controls.flash != FlashMode.OFF || !rawGpu || m.stream(Fmt.YUV_420_888) == null) return HdrMode.OFF
         return mode
     }
 
@@ -747,7 +827,7 @@ class CameraViewModel @Inject constructor(
             if (target != null) ExposureMatch.gain(doubleArrayOf(target), lum) else ExposureMatch.gain(doubleArrayOf(0.45), lum)
         }
         try {
-            still.rawMergeBegin(RawInput(ref.data, ref.meta))
+            still.rawMergeBegin(RawInput(ref.data, devMeta(ref.meta)))
             for (i in order.drop(1)) {
                 val f = offered[i]
                 val field = withContext(Dispatchers.Default) { BurstMerge.toQuadUnits(aligner.align(refPyr, aligner.pyramidFromLevel0(grays[i], w0, h0))) }
@@ -810,6 +890,7 @@ class CameraViewModel @Inject constructor(
         }
         val f = shot.yuv
         val seed = Random.nextInt()
+        val lut = stillLut(pair)
         val raw = shot.raw
         var rawEv: Double? = null
         var ispOut: StillOutput? = null
@@ -817,7 +898,7 @@ class CameraViewModel @Inject constructor(
         val out = if (rawBurst != null) {
             val (b, mode) = rawBurst
             val tone = HdrPlanner.toneStrengths(mode, pair.plan.appliedDrStops, pair.recipe.tone.shadows, pair.recipe.tone.blackPoint)
-            mergeRawBurst(b, tone, rawDenoise(pair.recipe), shot.metadata.rotationDegrees, seed, sources.enabled, pair.look.lut, pair.look.spatial)
+            mergeRawBurst(b, tone, rawDenoise(pair.recipe), shot.metadata.rotationDegrees, seed, sources.enabled, lut, pair.look.spatial)
                 .also { mergeInfo = it }.out
         } else if (burst != null) {
             val (b, mode) = burst
@@ -825,7 +906,7 @@ class CameraViewModel @Inject constructor(
             // so the merged image uses exactly the viewfinder's look.
             val tone = HdrPlanner.toneStrengths(mode, pair.plan.appliedDrStops, pair.recipe.tone.shadows, pair.recipe.tone.blackPoint)
             mergeBurst(
-                b, tone, shot.metadata.rotationDegrees, seed, settings.keepOriginal || sources.enabled, pair.look.lut, pair.look.spatial,
+                b, tone, shot.metadata.rotationDegrees, seed, settings.keepOriginal || sources.enabled, lut, pair.look.spatial,
             ).also { mergeInfo = it }.out
         } else if (raw != null) {
             // FilmCraft development: brightness matched to the camera's own image of this frame.
@@ -836,19 +917,23 @@ class CameraViewModel @Inject constructor(
             if (settings.keepOriginal) {
                 // Beta comparison: also keep the camera-processed version with the same recipe.
                 ispOut = still.render(
-                    StillInput(f.width, f.height, f.y, f.u, f.v), pair.look.lut, pair.look.spatial,
+                    StillInput(f.width, f.height, f.y, f.u, f.v), lut, pair.look.spatial,
                     shot.metadata.rotationDegrees, mirror = false, seed = seed, alsoOriginal = true,
                 )
             }
             still.renderRaw(
-                RawInput(raw.data, raw.meta), gain, rawDenoise(pair.recipe), pair.look.lut, pair.look.spatial,
+                RawInput(raw.data, devMeta(raw.meta)), gain, rawDenoise(pair.recipe), lut, pair.look.spatial,
                 shot.metadata.rotationDegrees, mirror = false, seed = seed, alsoOriginal = sources.enabled,
             )
         } else {
             still.render(
-                StillInput(f.width, f.height, f.y, f.u, f.v), pair.look.lut, pair.look.spatial,
+                StillInput(f.width, f.height, f.y, f.u, f.v), lut, pair.look.spatial,
                 shot.metadata.rotationDegrees, mirror = false, seed = seed, alsoOriginal = settings.keepOriginal || sources.enabled,
             )
+        }
+        if (wideColorActive) {
+            val p3 = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3)
+            listOfNotNull(out.processed, out.original, ispOut?.processed, ispOut?.original).forEach { it.setColorSpace(p3) }
         }
         val m = shot.metadata
         val recipe = pair.recipe
@@ -858,7 +943,8 @@ class CameraViewModel @Inject constructor(
             focalLengthMm = m.focalLengthMm, equivalentFocalMm = m.equivalentFocalMm,
             lensDescription = "${android.os.Build.MODEL} ${m.lensLabel}x (camera ${m.cameraId}${m.physicalId?.let { "/$it" } ?: ""})",
             flashFired = m.flashFired, recipeName = recipe.name, profileName = profile, recipeId = recipe.id,
-            pipeline = when { rawBurst != null -> "HDR-RAW"; burst != null -> "HDR"; raw != null -> "RAW"; else -> "ISP" },
+            pipeline = when { rawBurst != null -> "HDR-RAW"; burst != null -> "HDR"; raw != null -> "RAW"; _ui.value.night -> "NIGHT"; else -> "ISP" },
+            wideColor = wideColorActive,
         )
         val base = PhotoExporter.baseName(m.wallTimeMs)
         val saveStart = SystemClock.elapsedRealtime()
@@ -874,7 +960,7 @@ class CameraViewModel @Inject constructor(
                         SourceInfo(
                             base, m.wallTimeMs, src.width, src.height,
                             when { rawBurst != null -> "HDR-RAW"; burst != null -> "HDR"; raw != null -> "RAW"; else -> "ISP" },
-                            pair.plan.appliedDrStops, recipe.id, recipe.name,
+                            pair.plan.appliedDrStops, recipe.id, recipe.name, wideColor = wideColorActive,
                         ),
                     ) { os -> src.compress(android.graphics.Bitmap.CompressFormat.JPEG, SOURCE_QUALITY, os) }
                 }

@@ -49,6 +49,13 @@ data class CameraUiState(
     val compare: Boolean = false,
     /** GPU supports FilmCraft RAW development (half-float render targets). */
     val rawDevelopmentAvailable: Boolean = false,
+    /** The camera currently delivers Display P3 frames. */
+    val wideColorActive: Boolean = false,
+    /** Night (vendor extension) mode is on / offered by the current camera. */
+    val night: Boolean = false,
+    val nightAvailable: Boolean = false,
+    /** Night still processing progress 0..100, while a Night photo is being made. */
+    val nightProgress: Int? = null,
 ) {
     /** What the viewfinder and the shutter currently use. */
     val activeLook: Recipe? get() = editing ?: recipe

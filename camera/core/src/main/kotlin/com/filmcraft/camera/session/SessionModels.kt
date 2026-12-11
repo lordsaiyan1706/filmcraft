@@ -21,7 +21,18 @@ data class SessionSpec(
      * does with zoom-ratio switching, notably when a RAW stream is configured).
      */
     val physical: PhysicalTarget? = null,
+    /** Ask the camera for Display P3 output (wide colour); falls back to sRGB if refused. */
+    val displayP3: Boolean = false,
+    /**
+     * Camera2 vendor extension to run (e.g. CameraExtensionCharacteristics.EXTENSION_NIGHT).
+     * The session is then an extension session: the manufacturer's processing produces the still
+     * (YUV), only the extension's allowed request keys apply, no RAW / manual exposure / ZSL.
+     */
+    val extension: Int? = null,
 )
+
+/** Sizes an extension supports on a camera (preview via SurfaceTexture, stills as YUV). */
+data class ExtensionSizes(val preview: List<SizeI>, val yuv: List<SizeI>)
 
 /** Stream sizes for a forced physical sensor (from that sensor's own stream configurations). */
 data class PhysicalTarget(val id: String, val yuvSize: SizeI?, val rawSize: SizeI?)
@@ -34,6 +45,10 @@ data class ConfiguredStreams(
     val notes: List<String>,
     /** Physical sensor all streams are bound to, or null when the HAL chooses (zoom ratio). */
     val physicalId: String? = null,
+    /** True when the camera produces Display P3 (wide colour) output. */
+    val displayP3: Boolean = false,
+    /** Extension running in this session, if any. */
+    val extension: Int? = null,
 )
 
 sealed interface SessionState {

@@ -29,6 +29,8 @@ data class AppSettings(
     val shutterSound: String = "CLASSIC",
     val shutterHaptics: Boolean = true,
     val shutterAnimation: Boolean = true,
+    /** Capture and save in Display P3 (wide colour) where the camera supports it. */
+    val wideColor: Boolean = false,
     /** Bind 3x/5x (non-default sensors of a logical camera) to their own sensor. */
     val forceLenses: Boolean = true,
     /** Multi-frame HDR: "OFF", "AUTO" or "ON". */
@@ -58,6 +60,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
         val rawProcessing = booleanPreferencesKey("raw_processing")
         val hdr = stringPreferencesKey("hdr_mode")
         val forceLenses = booleanPreferencesKey("force_lenses")
+        val wideColor = booleanPreferencesKey("wide_color")
         val shutterSound = stringPreferencesKey("shutter_sound")
         val shutterHaptics = booleanPreferencesKey("shutter_haptics")
         val shutterAnimation = booleanPreferencesKey("shutter_animation")
@@ -82,6 +85,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
             rawProcessing = p[K.rawProcessing] ?: d.rawProcessing,
             hdrMode = p[K.hdr] ?: d.hdrMode,
             forceLenses = p[K.forceLenses] ?: d.forceLenses,
+            wideColor = p[K.wideColor] ?: d.wideColor,
             shutterSound = p[K.shutterSound] ?: d.shutterSound,
             shutterHaptics = p[K.shutterHaptics] ?: d.shutterHaptics,
             shutterAnimation = p[K.shutterAnimation] ?: d.shutterAnimation,
@@ -102,7 +106,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
                 grid = p[K.grid]?.let { runCatching { GridMode.valueOf(it) }.getOrNull() } ?: AppSettings().grid,
                 histogram = p[K.histogram] ?: true, focusPeaking = p[K.peaking] ?: false, zebra = p[K.zebra] ?: false,
                 rawEnabled = p[K.raw] ?: false, rawProcessing = p[K.rawProcessing] ?: false,
-                hdrMode = p[K.hdr] ?: AppSettings().hdrMode, forceLenses = p[K.forceLenses] ?: AppSettings().forceLenses,
+                hdrMode = p[K.hdr] ?: AppSettings().hdrMode, forceLenses = p[K.forceLenses] ?: AppSettings().forceLenses, wideColor = p[K.wideColor] ?: false,
                 shutterSound = p[K.shutterSound] ?: AppSettings().shutterSound, shutterHaptics = p[K.shutterHaptics] ?: true,
                 shutterAnimation = p[K.shutterAnimation] ?: true, keepOriginal = p[K.keepOriginal] ?: false,
                 sourceBudgetMb = p[K.sourceBudget] ?: AppSettings().sourceBudgetMb, jpegQuality = p[K.quality] ?: 95,
@@ -119,6 +123,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
             p[K.rawProcessing] = n.rawProcessing
             p[K.hdr] = n.hdrMode
             p[K.forceLenses] = n.forceLenses
+            p[K.wideColor] = n.wideColor
             p[K.shutterSound] = n.shutterSound
             p[K.shutterHaptics] = n.shutterHaptics
             p[K.shutterAnimation] = n.shutterAnimation

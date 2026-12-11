@@ -112,13 +112,18 @@ class GalleryRepository @Inject constructor(
      * exposure and DR underexposure; only the look changes (colour, tone, grain, sharpness).
      */
     suspend fun render(source: Bitmap, info: SourceInfo, recipe: Recipe): Bitmap {
-        val compiled = RecipeCompiler.compile(recipe, RenderContext(appliedDrStops = info.appliedDrStops, extraLiftEv = info.extraLiftEv))
+        val space = if (info.wideColor) com.filmcraft.engine.color.RgbColorSpace.DISPLAY_P3 else com.filmcraft.engine.color.RgbColorSpace.SRGB
+        val compiled = RecipeCompiler.compile(
+            recipe, RenderContext(appliedDrStops = info.appliedDrStops, extraLiftEv = info.extraLiftEv, inputSpace = space, outputSpace = space),
+        )
         val key = lutCache.key(compiled.color, Lut3D.DEFAULT_SIZE)
         val lut = withContext(Dispatchers.IO) { lutCache.get(key, Lut3D.DEFAULT_SIZE) }
             ?: withContext(Dispatchers.Default) { LutBaker.bake(compiled.color, Lut3D.DEFAULT_SIZE, threads = 4) }.also { l ->
                 withContext(Dispatchers.IO) { lutCache.put(key, l) }
             }
-        return still.renderBitmap(source, lut, compiled.spatial, Random.nextInt()).processed
+        return still.renderBitmap(source, lut, compiled.spatial, Random.nextInt()).processed.also {
+            if (info.wideColor) it.setColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3))
+        }
     }
 
     /** Full-resolution re-render saved as a new file; the original is never modified. */

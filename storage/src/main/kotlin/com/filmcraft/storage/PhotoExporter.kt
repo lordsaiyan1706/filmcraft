@@ -36,6 +36,8 @@ data class ExportMetadata(
     val recipeId: String,
     /** How the image was developed: "ISP" (camera-processed YUV) or "RAW" (FilmCraft development). */
     val pipeline: String = "ISP",
+    /** Display P3 pixels (the JPEG then carries a P3 ICC profile from the bitmap's colour space). */
+    val wideColor: Boolean = false,
 )
 
 data class SavedPhoto(val uri: Uri, val bytes: Long, val encodeMs: Long, val saveMs: Long)
@@ -132,7 +134,8 @@ class PhotoExporter @Inject constructor(private val context: Context) {
         exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
         exif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, w.toString())
         exif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, h.toString())
-        exif.setAttribute(ExifInterface.TAG_COLOR_SPACE, ExifInterface.COLOR_SPACE_S_RGB.toString())
+        // EXIF has no P3 value: wide-gamut files use "uncalibrated" and rely on the embedded ICC profile.
+        exif.setAttribute(ExifInterface.TAG_COLOR_SPACE, if (m.wideColor) ExifInterface.COLOR_SPACE_UNCALIBRATED.toString() else ExifInterface.COLOR_SPACE_S_RGB.toString())
         m.iso?.let { exif.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, it.toString()) }
         m.exposureTimeNs?.let { exif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, (it / 1e9).toString()) }
         m.aperture?.let { exif.setAttribute(ExifInterface.TAG_F_NUMBER, it.toString()) }
