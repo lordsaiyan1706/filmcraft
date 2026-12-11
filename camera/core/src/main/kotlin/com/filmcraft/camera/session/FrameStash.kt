@@ -12,7 +12,7 @@ import kotlinx.coroutines.withTimeout
  * Frames nobody waits for are released, keeping at most [keep] of them (the camera's ImageReader
  * has a small fixed number of buffers). Thread-safe; [close] releases a frame.
  */
-class FrameStash<T : Any>(private val keep: Int, private val close: (T) -> Unit) {
+class FrameStash<T : Any>(@Volatile var keep: Int, private val close: (T) -> Unit) {
     private val frames = HashMap<Long, T>()
     private val waiters = HashMap<Long, CompletableDeferred<T>>()
 

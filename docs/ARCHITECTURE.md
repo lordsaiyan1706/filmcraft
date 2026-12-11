@@ -199,6 +199,20 @@ guessed: if a frame lacks black/white levels, gains or a colour matrix, the phot
 camera-processed path and the app says why. The viewfinder remains ISP-based, which is why the
 feature is labelled beta.
 
+### Multi-frame HDR (phase 6, beta)
+`HdrPlanner` decides per shot (mode OFF/AUTO/ON): extra underexposure to protect highlights
+(AUTO: 1 EV when >0.3% of the rendered preview clips, 2 EV when >2%; the recipe's DR counts),
+3–6 frames (more for larger lifts and higher ISO), per-frame exposure capped at 1/15 s.
+`Camera2Session.captureBurst` shoots identical full-resolution YUV frames at that manual exposure
+with white balance locked and focus held. Then, per frame, `TileAligner` (3-level pyramid,
+L1 matching, SSD sub-pixel fit; also estimates noise) computes a displacement field on the CPU
+while the GPU (`StillRenderer.mergeAdd`) adds the frame with a robustness weight (3x3 luma
+agreement vs. the measured noise — moving objects keep the reference frame's content). After
+the merge, `LocalTone` compresses large-scale brightness (low-res grid, bilateral smoothing,
+joint-bilateral upsampling) and the recipe LUT, baked with `extraLiftEv`, lifts the burst back
+exactly like DR200/DR400. The reference implementations (`BurstMerge`, `LocalTone`) are checked
+against the GPU in the self-test.
+
 ### Gallery and re-rendering (phase 7)
 Every capture also keeps an app-private **source**: the same development (ISP or RAW) rendered
 without the recipe, JPEG q95, with its capture facts (`SourceStore`, budget 0/1/3 GB, oldest
@@ -244,6 +258,6 @@ never modified, and deletion always goes through Android's own confirmation.
 | 3 | On-device validation: self-test (GPU colour parity, rotation, DNG structure, measured fps benchmark, capture timing), instrumented GPU tests | done on S25U: colour + geometry PASS; DNG check and fps benchmark still to run |
 | 4 | RAW development (beta, opt-in): own demosaic, shading, WB, colour matrix, noise reduction, filmic base curve, exposure matched to the ISP frame; feeds the same engine/LUT | done (host-tested; device check pending). Display P3 output moved to phase 8 |
 | 5 | Recipe editor with live preview (fast 33³ LUT while dragging, 65³ when idle and for every photo), hold-to-compare, user library (favourites, duplicate, rename, delete), `.fcrecipe` import/export, disk LUT cache, recipe noise-reduction mapped to HAL modes | done (host-tested; device check pending) |
-| 6 | Multi-frame: burst align/merge for noise and HDR where reliable | next — waits on device results of the RAW development beta |
+| 6 | Multi-frame HDR/noise merge (beta): underexposed burst of identical frames, tile alignment, robust GPU merge, local tone mapping, lift via the engine's DR path | done on ISP frames (host-tested; device check pending). RAW-frame merging later |
 | 7 | In-app gallery: grid, photo view with before/after wipe, re-render with another recipe (live preview, saved as a new `_rN` file with the original's EXIF), share/open/delete (system-confirmed); app-private sources with a size budget | done (host-tested; device check pending) |
 | 8 | Night extension (exposed on S25U), 10-bit HLG capture for highlight headroom, Display P3 output. (200 MP: not exposed to apps on S25U — dropped) | |

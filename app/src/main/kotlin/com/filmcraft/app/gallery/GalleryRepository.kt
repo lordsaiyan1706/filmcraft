@@ -112,7 +112,7 @@ class GalleryRepository @Inject constructor(
      * exposure and DR underexposure; only the look changes (colour, tone, grain, sharpness).
      */
     suspend fun render(source: Bitmap, info: SourceInfo, recipe: Recipe): Bitmap {
-        val compiled = RecipeCompiler.compile(recipe, RenderContext(appliedDrStops = info.appliedDrStops))
+        val compiled = RecipeCompiler.compile(recipe, RenderContext(appliedDrStops = info.appliedDrStops, extraLiftEv = info.extraLiftEv))
         val key = lutCache.key(compiled.color, Lut3D.DEFAULT_SIZE)
         val lut = withContext(Dispatchers.IO) { lutCache.get(key, Lut3D.DEFAULT_SIZE) }
             ?: withContext(Dispatchers.Default) { LutBaker.bake(compiled.color, Lut3D.DEFAULT_SIZE, threads = 4) }.also { l ->

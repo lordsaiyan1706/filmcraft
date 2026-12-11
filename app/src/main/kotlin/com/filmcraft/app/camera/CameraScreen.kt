@@ -288,6 +288,11 @@ private fun ControlDeck(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderIn
             FcChip(c.metering.label.uppercase(), c.metering != com.filmcraft.camera.controls.Metering.MULTI, vm::cycleMetering, enabled = !manual)
             FcChip("AE-L", c.aeLock, { vm.updateControls { it.copy(aeLock = !it.aeLock) } }, enabled = !manual && module?.aeLockAvailable == true)
             FcChip("AWB-L", c.awbLock, { vm.updateControls { it.copy(awbLock = !it.awbLock) } }, enabled = module?.awbLockAvailable == true)
+            FcChip(
+                "HDR ${ui.settings.hdrMode}", ui.settings.hdrMode != "OFF",
+                { vm.updateSettings { it.copy(hdrMode = when (it.hdrMode) { "OFF" -> "AUTO"; "AUTO" -> "ON"; else -> "OFF" }) } },
+                enabled = ui.rawDevelopmentAvailable && c.flash == FlashMode.OFF,
+            )
             FcChip("RAW", ui.settings.rawEnabled && ui.rawAvailable, { vm.updateSettings { it.copy(rawEnabled = !it.rawEnabled) } }, enabled = ui.rawAvailable)
         }
         if (ui.lenses.size > 1) {

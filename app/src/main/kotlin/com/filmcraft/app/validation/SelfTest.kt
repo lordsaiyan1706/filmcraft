@@ -24,6 +24,9 @@ import com.filmcraft.engine.raw.NoiseModel
 import com.filmcraft.engine.raw.RawDevelop
 import com.filmcraft.engine.raw.RawMetadata
 import com.filmcraft.engine.raw.SyntheticRaw
+import com.filmcraft.engine.hdr.BurstMerge
+import com.filmcraft.engine.hdr.LocalTone
+import com.filmcraft.engine.hdr.TileAligner
 import kotlin.math.roundToInt
 import com.filmcraft.recipe.BuiltInRecipes
 import com.filmcraft.recipe.RecipeCompiler
@@ -61,6 +64,7 @@ class SelfTest(
         step("colour parity") { gpuParity() }
         step("geometry") { listOf(gpuGeometry()) }
         step("RAW development") { listOf(rawParity()) + lastRawCapture() }
+        step("HDR merge") { listOf(hdrParity()) + lastHdrCapture() }
         step("LUT bake") { listOf(lutBakeTiming()) }
         step("DNG") { latestDng() }
         step("performance") { benchmarks() }
@@ -201,6 +205,64 @@ class SelfTest(
     }
 
     private val identityLut by lazy { Lut3D.identity(Lut3D.DEFAULT_SIZE) }
+
+    /**
+     * GPU burst merge + local tone mapping vs. the reference on synthetic grey frames: hand-shake
+     * shifts, sensor-like noise and an object that appears in one frame only. Alignment is computed
+     * once (TileAligner) and used by both, so this checks the merge and tone code paths.
+     */
+    suspend fun hdrParity(): CheckResult {
+        if (!still.supportsRaw()) return CheckResult("hdr.parity", "HDR merge (GPU vs reference)", CheckStatus.SKIPPED, "GPU lacks half-float render targets")
+        val w = 256; val h = 192
+        fun frame(ox: Double, oy: Double, seed: Long, blob: Boolean): ByteArray {
+            val rnd = java.util.Random(seed)
+            return ByteArray(w * h) { i ->
+                val x = i % w + ox; val y = i / w + oy
+                var v = com.filmcraft.engine.hdr.SyntheticTexture.at(x, y)
+                if (blob && (i % w) in 150..180 && (i / w) in 40..70) v = 0.95
+                ((v + 0.015 * rnd.nextGaussian()) * 255).roundToInt().coerceIn(0, 255).toByte()
+            }
+        }
+        val ys = listOf(frame(0.0, 0.0, 1, false), frame(3.0, -2.0, 2, false), frame(-4.0, 1.5, 3, true), frame(1.0, 4.0, 4, false))
+        val chroma = ByteArray((w / 2) * (h / 2)) { 128.toByte() }
+        val aligner = TileAligner(2)
+        val refPyr = aligner.pyramid(ys[0], w, h)
+        val fields = ys.drop(1).map { aligner.align(refPyr, aligner.pyramid(it, w, h)) }
+        fun rgb(y: ByteArray) = DoubleArray(w * h * 3) { i -> (y[i / 3].toInt() and 0xFF) / 255.0 }
+        val expected = withContext(Dispatchers.Default) {
+            val merged = BurstMerge.merge(rgb(ys[0]), ys.drop(1).map(::rgb).zip(fields), w, h)
+            val (cells, cw, ch) = LocalTone.cells(merged, w, h)
+            LocalTone.apply(merged, w, h, LocalTone.grid(cells, cw, ch, 0.4))
+            merged
+        }
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        still.mergeBegin(StillInput(w, h, ys[0], chroma, chroma))
+        ys.drop(1).zip(fields).forEach { (y, f) -> still.mergeAdd(StillInput(w, h, y, chroma, chroma), f) }
+        val out = still.mergeFinish(0.4, identityLut, noSpatial, 0, false, 1, alsoOriginal = false)
+        val ms = android.os.SystemClock.elapsedRealtime() - t0
+        val px = IntArray(w * h).also { out.processed.getPixels(it, 0, w, 0, 0, w, h) }
+        out.processed.recycle()
+        val errors = ArrayList<Double>()
+        for (y in 8 until h - 8) for (x in 8 until w - 8) {
+            val c = px[y * w + x]
+            errors += abs(((c shr 8) and 0xFF) - expected[(y * w + x) * 3 + 1] * 255)
+        }
+        errors.sort()
+        val mean = errors.average(); val p99 = errors[(errors.size - 1) * 99 / 100]; val mx = errors.last()
+        val pass = mean <= 1.0 && p99 <= 3.0 && mx <= 8.0
+        return CheckResult(
+            "hdr.parity", "HDR merge (GPU vs reference)", if (pass) CheckStatus.PASS else CheckStatus.FAIL,
+            "4 frames, align + robust merge + local tone, 8-bit levels: mean %.2f, p99 %.2f, max %.2f (limits 1 / 3 / 8); noise estimate %.4f; %d ms".format(
+                mean, p99, mx, fields.first().noiseSigma, ms,
+            ),
+            mapOf("mean" to mean, "p99" to p99, "max" to mx),
+        )
+    }
+
+    fun lastHdrCapture(): List<CheckResult> {
+        val rec = captureLog?.records?.value?.lastOrNull { it.hdr != null } ?: return emptyList()
+        return listOf(CheckResult("hdr.capture", "HDR (last photo)", CheckStatus.INFO, rec.hdr!!))
+    }
 
     suspend fun lutBakeTiming(): CheckResult = withContext(Dispatchers.Default) {
         val params = RecipeCompiler.compile(BuiltInRecipes.DEFAULT).color

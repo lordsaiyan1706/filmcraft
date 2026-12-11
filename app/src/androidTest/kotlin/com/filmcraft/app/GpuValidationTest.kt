@@ -50,6 +50,12 @@ class GpuValidationTest {
         assert(r.status == CheckStatus.PASS || r.status == CheckStatus.SKIPPED) { r.detail }
     }
 
+    @Test fun hdrMergeMatchesReference() = runBlocking {
+        val r = selfTest.hdrParity()
+        println("${r.status} ${r.title}: ${r.detail}")
+        assert(r.status == CheckStatus.PASS || r.status == CheckStatus.SKIPPED) { r.detail }
+    }
+
     @Test fun reportsGpuInfo() = runBlocking {
         val r = selfTest.gpuInfo()
         println("${r.status} ${r.title}: ${r.detail}")

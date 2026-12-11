@@ -50,6 +50,12 @@ import com.filmcraft.gpu.RawInput
 import com.filmcraft.engine.raw.DenoiseParams
 import com.filmcraft.engine.raw.ExposureMatch
 import com.filmcraft.engine.raw.RawDevelop
+import com.filmcraft.engine.hdr.BurstPlan
+import com.filmcraft.engine.hdr.ExposureState
+import com.filmcraft.engine.hdr.HdrMode
+import com.filmcraft.engine.hdr.HdrPlanner
+import com.filmcraft.engine.hdr.TileAligner
+import com.filmcraft.camera.session.BurstCapture
 import com.filmcraft.recipe.BuiltInRecipes
 import com.filmcraft.recipe.HalAwb
 import com.filmcraft.recipe.Recipe
@@ -89,6 +95,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /** Everything needed to render a frame: compiled recipe + baked LUT + the capture plan it matches. */
@@ -604,9 +611,18 @@ class CameraViewModel @Inject constructor(
         val rotation = stillRotation(module.sensorOrientation, orientation, module.facing)
         val saveDng = st.settings.rawEnabled && st.rawAvailable
         val rawDev = st.settings.rawProcessing && st.rawAvailable && rawGpu
+        val burstPlan = hdrPlan(st, pair)
         viewModelScope.launch {
+            var burst: BurstCapture? = null
             val shot = try {
-                session.capture(pair.plan, rotation, lens.label, lens.equivalentFocalMm, saveDng = saveDng, rawData = rawDev)
+                if (burstPlan != null) {
+                    notify("HDR: hold still (${burstPlan.frames} frames)", 2000)
+                    session.captureBurst(pair.plan, burstPlan.frames, burstPlan.iso, burstPlan.exposureNs, rotation, lens.label, lens.equivalentFocalMm)
+                        .also { burst = it }
+                        .let { CapturedStill(it.frames.first(), null, it.metadata, it.acquisitionMs) }
+                } else {
+                    session.capture(pair.plan, rotation, lens.label, lens.equivalentFocalMm, saveDng = saveDng, rawData = rawDev)
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "capture failed", t)
                 _ui.update { it.copy(capturing = false, message = "Capture failed: ${t.message}") }
@@ -615,7 +631,7 @@ class CameraViewModel @Inject constructor(
             _ui.update { it.copy(capturing = false, processing = it.processing + 1) }
             launch(Dispatchers.Default) {
                 try {
-                    processing.withPermit { process(shot, pair, st.settings, t0, orientation) }
+                    processing.withPermit { process(shot, pair, st.settings, t0, orientation, burst?.let { it to burstPlan!! }) }
                 } catch (t: Throwable) {
                     Log.e(TAG, "processing failed", t)
                     _ui.update { it.copy(message = "Saving failed: ${t.message}") }
@@ -626,7 +642,53 @@ class CameraViewModel @Inject constructor(
         }
     }
 
-    private suspend fun process(shot: CapturedStill, applied0: Applied, settings: AppSettings, t0: Long, orientationAtCapture: Int) {
+    /** Decides whether this shot is a merge burst (HDR setting, scene, exposure). */
+    private fun hdrPlan(st: CameraUiState, pair: Applied): BurstPlan? {
+        val mode = runCatching { HdrMode.valueOf(st.settings.hdrMode) }.getOrDefault(HdrMode.OFF)
+        if (mode == HdrMode.OFF || st.controls.flash != FlashMode.OFF || !rawGpu) return null
+        val m = st.module ?: return null
+        val live = session.live.value
+        val iso = live.iso ?: return null
+        val t = live.exposureTimeNs ?: return null
+        val isoR = m.isoRange ?: return null
+        val tR = m.exposureTimeRangeNs ?: return null
+        if (m.stream(Fmt.YUV_420_888) == null) return null
+        return HdrPlanner.plan(
+            mode,
+            ExposureState(
+                iso, t, isoR.lower..isoR.upper, tR.lower..tR.upper,
+                highlightClip = (preview.histogram.value?.highlightClip ?: 0f).toDouble(),
+                recipeDrStops = pair.plan.appliedDrStops,
+            ),
+        )
+    }
+
+    /** Aligns and merges a burst on the GPU; returns the finished render. */
+    private suspend fun mergeBurst(burst: BurstCapture, bp: BurstPlan, pair: Applied, rotation: Int, seed: Int, alsoOriginal: Boolean, lut: Lut3D, spatial: SpatialParams): StillOutput {
+        val frames = ArrayList<com.filmcraft.camera.session.YuvFrame?>(burst.frames)
+        val ref = frames[0]!!
+        val aligner = TileAligner(BAKE_THREADS)
+        val refPyr = withContext(Dispatchers.Default) { aligner.pyramid(ref.y, ref.width, ref.height) }
+        try {
+            still.mergeBegin(StillInput(ref.width, ref.height, ref.y, ref.u, ref.v))
+            frames[0] = null
+            for (i in 1 until frames.size) {
+                val f = frames[i]!!
+                val field = withContext(Dispatchers.Default) { aligner.align(refPyr, aligner.pyramid(f.y, f.width, f.height)) }
+                still.mergeAdd(StillInput(f.width, f.height, f.y, f.u, f.v), field)
+                frames[i] = null // let the frame go as soon as it is on the GPU
+            }
+            return still.mergeFinish(bp.localTone, lut, spatial, rotation, mirror = false, seed = seed, alsoOriginal = alsoOriginal)
+        } catch (t: Throwable) {
+            runCatching { still.mergeCancel() }
+            throw t
+        }
+    }
+
+    private suspend fun process(
+        shot: CapturedStill, applied0: Applied, settings: AppSettings, t0: Long, orientationAtCapture: Int,
+        burst: Pair<BurstCapture, BurstPlan>? = null,
+    ) {
         // A shot taken while a slider was moving used the fast preview LUT: photos always get 65³.
         val pair = if (applied0.look.full) applied0 else {
             val lut = lutCache.get(lutCache.key(applied0.look.color, Lut3D.DEFAULT_SIZE), Lut3D.DEFAULT_SIZE)
@@ -638,7 +700,18 @@ class CameraViewModel @Inject constructor(
         val raw = shot.raw
         var rawEv: Double? = null
         var ispOut: StillOutput? = null
-        val out = if (raw != null) {
+        val out = if (burst != null) {
+            val (b, bp) = burst
+            // The burst is darker than the preview by bp.extraStops: bake the look with that lift.
+            val compiled = RecipeCompiler.compile(
+                pair.recipe,
+                RenderContext(appliedDrStops = pair.plan.appliedDrStops, engineWb = _ui.value.wbPlan?.engineCorrection, extraLiftEv = bp.extraStops),
+            )
+            val key = lutCache.key(compiled.color, Lut3D.DEFAULT_SIZE)
+            val lut = lutCache.get(key, Lut3D.DEFAULT_SIZE)
+                ?: LutBaker.bake(compiled.color, Lut3D.DEFAULT_SIZE, threads = BAKE_THREADS).also { lutCache.put(key, it) }
+            mergeBurst(b, bp, pair, shot.metadata.rotationDegrees, seed, settings.keepOriginal || sources.enabled, lut, compiled.spatial)
+        } else if (raw != null) {
             // FilmCraft development: brightness matched to the camera's own image of this frame.
             val gain = withContext(Dispatchers.Default) {
                 ExposureMatch.gain(ispLumaSamples(f, RAW_MATCH_STRIDE), RawDevelop.luminanceSamples(raw.data, raw.meta, RAW_MATCH_STRIDE))
@@ -669,7 +742,7 @@ class CameraViewModel @Inject constructor(
             focalLengthMm = m.focalLengthMm, equivalentFocalMm = m.equivalentFocalMm,
             lensDescription = "${android.os.Build.MODEL} ${m.lensLabel}x (camera ${m.cameraId}${m.physicalId?.let { "/$it" } ?: ""})",
             flashFired = m.flashFired, recipeName = recipe.name, profileName = profile, recipeId = recipe.id,
-            pipeline = if (raw != null) "RAW" else "ISP",
+            pipeline = when { burst != null -> "HDR${burst.first.frames.size}"; raw != null -> "RAW"; else -> "ISP" },
         )
         val base = PhotoExporter.baseName(m.wallTimeMs)
         val saveStart = SystemClock.elapsedRealtime()
@@ -682,7 +755,10 @@ class CameraViewModel @Inject constructor(
             runCatching {
                 withContext(Dispatchers.IO) {
                     sources.put(
-                        SourceInfo(base, m.wallTimeMs, src.width, src.height, if (raw != null) "RAW" else "ISP", pair.plan.appliedDrStops, recipe.id, recipe.name),
+                        SourceInfo(
+                            base, m.wallTimeMs, src.width, src.height, if (burst != null) "HDR" else if (raw != null) "RAW" else "ISP",
+                            pair.plan.appliedDrStops, recipe.id, recipe.name, extraLiftEv = burst?.second?.extraStops ?: 0.0,
+                        ),
                     ) { os -> src.compress(android.graphics.Bitmap.CompressFormat.JPEG, SOURCE_QUALITY, os) }
                 }
             }.onFailure { Log.w(TAG, "source not kept: ${it.message}") }
@@ -704,7 +780,8 @@ class CameraViewModel @Inject constructor(
                 rotationDegrees = m.rotationDegrees, deviceOrientation = orientationAtCapture, outputWidth = w, outputHeight = h,
                 jpeg = saved.uri, original = originalUri, dng = dngUri, dngName = dngUri?.let { "$base.dng" },
                 rawStreamSize = (_ui.value.session as? SessionState.Active)?.streams?.raw, recipeId = recipe.id,
-                pipeline = if (raw != null) "RAW" else "ISP", rawExposureEv = rawEv,
+                pipeline = when { burst != null -> "HDR"; raw != null -> "RAW"; else -> "ISP" }, rawExposureEv = rawEv,
+                hdr = burst?.let { (b, bp) -> "${b.frames.size} frames, ${"%.1f".format(bp.extraStops)} EV darker, ISO ${bp.iso}, 1/${(1e9 / bp.exposureNs).roundToInt()} s" },
                 rawFallbackReason = shot.rawUnavailableReason, ispVersion = ispUri,
             ),
         )
@@ -713,6 +790,7 @@ class CameraViewModel @Inject constructor(
         _ui.update { it.copy(lastPhotoUri = saved.uri) }
         notify(
             when {
+                burst != null -> "Saved HDR (${burst.first.frames.size} frames merged)"
                 shot.rawUnavailableReason != null -> "Saved (camera-processed): RAW development unavailable — ${shot.rawUnavailableReason}"
                 raw != null && dngUri != null -> "Saved RAW-developed JPEG + DNG"
                 raw != null -> "Saved RAW-developed JPEG"

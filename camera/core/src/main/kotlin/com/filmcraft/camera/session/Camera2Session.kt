@@ -358,6 +358,98 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             CapturedStill(frame, dng, meta, SystemClock.elapsedRealtime() - t0, raw, rawNote)
         }
 
+    /**
+     * Captures [frames] identical full-resolution YUV frames at a fixed manual exposure for burst
+     * merging. White balance is locked for the burst and focus is held at its current distance
+     * where the lens allows, so the frames differ only by noise and hand motion.
+     */
+    suspend fun captureBurst(
+        stillPlan: RequestPlan, frames: Int, iso: Int, exposureNs: Long,
+        rotationDegrees: Int, lensLabel: String, equivalentFocal: Float?,
+    ): BurstCapture = mutex.withLock {
+        val t0 = SystemClock.elapsedRealtime()
+        val dev = device ?: error("Camera not open")
+        val ses = session ?: error("Session not configured")
+        val yuvR = yuvReader ?: error("Still stream not available")
+        val s = spec!!
+        val focus = _live.value.focusDistance
+        val requests = List(frames) {
+            val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+            b.addTarget(yuvR.surface)
+            RequestApplier.apply(b, stillPlan.copy(afTriggerId = 0))
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposureNs)
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposureNs, 33_333_333L))
+            b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+            b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
+            if (focus != null && s.module.supportsManualFocus && "OFF" in s.module.afModes) {
+                b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                b.set(CaptureRequest.LENS_FOCUS_DISTANCE, focus)
+            }
+            b.set(
+                CaptureRequest.NOISE_REDUCTION_MODE,
+                when (stillPlan.stillNoiseReduction) {
+                    StillNr.HIGH_QUALITY -> CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                    StillNr.MINIMAL -> CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL
+                    StillNr.OFF -> CameraMetadata.NOISE_REDUCTION_MODE_OFF
+                },
+            )
+            b.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+            b.build()
+        }
+        val results = kotlinx.coroutines.channels.Channel<TotalCaptureResult>(frames)
+        val failure = CompletableDeferred<Throwable>()
+        pendingImages.keep = maxOf(frames, 2)
+        try {
+            ses.captureBurst(requests, object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    results.trySend(result)
+                }
+                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, f: CaptureFailure) {
+                    failure.complete(IllegalStateException("Burst frame failed (reason ${f.reason})"))
+                }
+            }, handler)
+            val out = ArrayList<YuvFrame>(frames)
+            var first: TotalCaptureResult? = null
+            repeat(frames) {
+                val result = withTimeout(CAPTURE_TIMEOUT_MS + exposureNs / 1_000_000) {
+                    kotlinx.coroutines.selects.select<TotalCaptureResult> {
+                        results.onReceive { it }
+                        failure.onAwait { throw it }
+                    }
+                }
+                val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: error("No timestamp")
+                val img = pendingImages.take(ts, CAPTURE_TIMEOUT_MS)
+                try { out += withContext(Dispatchers.Default) { copyYuv(img) } } finally { img.close() }
+                if (first == null) first = result
+            }
+            plan?.let { handler.post { startRepeating(it) } }
+            val r = first!!
+            val meta = CaptureMetadata(
+                timestampNs = r.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0,
+                wallTimeMs = System.currentTimeMillis(),
+                cameraId = s.lens.openCameraId,
+                physicalId = runCatching { r.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) }.getOrNull(),
+                lensLabel = lensLabel,
+                iso = r.get(CaptureResult.SENSOR_SENSITIVITY),
+                exposureTimeNs = r.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+                focalLengthMm = r.get(CaptureResult.LENS_FOCAL_LENGTH),
+                equivalentFocalMm = equivalentFocal,
+                aperture = r.get(CaptureResult.LENS_APERTURE),
+                focusDistance = r.get(CaptureResult.LENS_FOCUS_DISTANCE),
+                flashFired = false,
+                rotationDegrees = rotationDegrees,
+                mirror = s.module.facing == com.filmcraft.camera.capabilities.Facing.FRONT,
+                appliedDrStops = stillPlan.appliedDrStops,
+            )
+            BurstCapture(out, meta, SystemClock.elapsedRealtime() - t0)
+        } finally {
+            pendingImages.keep = 2
+            results.close()
+        }
+    }
+
     private suspend fun runPrecapture(dev: CameraDevice, ses: CameraCaptureSession, s: SessionSpec, p: RequestPlan) {
         val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
         b.addTarget(s.previewSurface)
@@ -430,7 +522,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
     companion object {
         private const val TAG = "Camera2Session"
         private const val ERROR_CAMERA_DISABLED = CameraDevice.StateCallback.ERROR_CAMERA_DISABLED
-        private const val YUV_MAX_IMAGES = 3
+        private const val YUV_MAX_IMAGES = 4
         private const val RAW_MAX_IMAGES = 2
         private const val LIVE_EVERY_N_FRAMES = 2
         private const val CAPTURE_TIMEOUT_MS = 5_000L

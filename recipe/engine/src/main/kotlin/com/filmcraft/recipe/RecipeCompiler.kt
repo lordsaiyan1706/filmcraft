@@ -25,6 +25,8 @@ data class RenderContext(
     val appliedDrStops: Int = 0,
     /** Temperature correction that the engine must apply (from [WbPlan.engineCorrection]). */
     val engineWb: WhiteBalanceParams.KelvinCorrection? = null,
+    /** Additional underexposure of a merged HDR burst (EV), lifted back like DR stops. */
+    val extraLiftEv: Double = 0.0,
 )
 
 data class CompiledRecipe(val color: ColorParams, val spatial: SpatialParams)
@@ -40,7 +42,7 @@ object RecipeCompiler {
             shadows = r.tone.shadows,
             blackPoint = r.tone.blackPoint / 4.0,
             rolloff = r.tone.rolloff ?: profile.rolloff,
-            drStops = ctx.appliedDrStops.toDouble(),
+            drStops = ctx.appliedDrStops + ctx.extraLiftEv,
             toe = profile.toe,
             midOut = profile.midOut,
         )
@@ -59,7 +61,7 @@ object RecipeCompiler {
                 blueShift = r.whiteBalance.blueShift.toDouble(),
             ),
             // DR: the capture was made darker by appliedDrStops; restore mid-tones here.
-            exposureEv = ctx.appliedDrStops.toDouble(),
+            exposureEv = ctx.appliedDrStops + ctx.extraLiftEv,
             tone = tone,
             saturation = 1.0 + 0.08 * r.color.saturation,
             colorChrome = r.color.colorChrome,

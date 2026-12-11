@@ -20,6 +20,8 @@ data class SourceInfo(
     val recipeId: String,
     val recipeName: String,
     val bytes: Long = 0,
+    /** Extra underexposure of an HDR burst (EV), lifted back on re-render. */
+    val extraLiftEv: Double = 0.0,
 )
 
 /**

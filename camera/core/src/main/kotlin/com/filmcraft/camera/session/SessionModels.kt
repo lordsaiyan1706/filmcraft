@@ -85,3 +85,6 @@ class CapturedStill(
     /** Why [raw] is missing although it was requested. */
     val rawUnavailableReason: String? = null,
 )
+
+/** Frames of a merge burst (first = reference) and the reference frame's metadata. */
+class BurstCapture(val frames: List<YuvFrame>, val metadata: CaptureMetadata, val acquisitionMs: Long)

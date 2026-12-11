@@ -81,6 +81,14 @@ The GPU checks also run as instrumented tests (no camera needed):
 3. Run the self-test: **RAW development (GPU vs reference)** must PASS; **RAW development (last
    photo)** shows the exposure correction used.
 
+## HDR checks (0.7.0, beta)
+1. Tap the **HDR** chip until it says **HDR ON** (or AUTO). Shoot a high-contrast scene (window
+   from inside, sky with shade) holding still; the app says "hold still (N frames)".
+2. Compare with the same scene with HDR OFF: highlights should keep detail, shadows should be
+   lighter and cleaner, no double edges (ghosts) on moving people.
+3. Self-test: **HDR merge (GPU vs reference)** must PASS; **HDR (last photo)** shows the frames,
+   darkening, ISO and shutter used.
+
 ## Gallery checks (0.6.0)
 1. Take a few photos, then tap **VIEW** (bottom left): the photo opens in FilmCraft.
 2. Drag across the photo: left of the line is the image before the recipe, right is the photo.

@@ -34,6 +34,8 @@ data class CaptureRecord(
     val rawFallbackReason: String? = null,
     /** RAW only: the camera-processed version saved for comparison. */
     val ispVersion: Uri? = null,
+    /** HDR burst summary when the shot was merged. */
+    val hdr: String? = null,
 )
 
 @Singleton
