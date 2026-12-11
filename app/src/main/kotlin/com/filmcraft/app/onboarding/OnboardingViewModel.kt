@@ -30,6 +30,9 @@ import kotlin.math.roundToInt
 /** One showcased look: the recipe, its engine-rendered colour chart, and the photo in it (if any). */
 data class LookPreview(val recipe: Recipe, val swatches: List<IntArray>, val image: Bitmap? = null)
 
+/** A photograph shown on the welcome page, already rendered in the named look. */
+data class Hero(val image: Bitmap, val lookName: String)
+
 data class OnboardingState(
     /** The unprocessed photograph used for previews; null when none is available. */
     val source: Bitmap? = null,
@@ -37,6 +40,8 @@ data class OnboardingState(
     val sourceIsUsersPhoto: Boolean = false,
     val looks: List<LookPreview> = OnboardingContent.showcase.map { LookPreview(it, OnboardingContent.swatches(it)) },
     val standardSwatches: List<IntArray> = OnboardingContent.swatches(com.filmcraft.recipe.BuiltInRecipes.DEFAULT),
+    /** Welcome-page rotation: each bundled photograph in a different look (empty until rendered). */
+    val heroes: List<Hero> = emptyList(),
 )
 
 /**
@@ -68,17 +73,33 @@ class OnboardingViewModel @Inject constructor(
                 val img = runCatching { render(src, r, drStops) }.onFailure { Log.w(TAG, "preview ${r.name}: ${it.message}") }.getOrNull()
                 _state.update { s -> s.copy(looks = s.looks.mapIndexed { j, l -> if (j == i) l.copy(image = img) else l }) }
             }
+            if (users) return@launch
+            // Further bundled photographs: each in the next look, for the welcome page's rotation.
+            val looks = _state.value.looks
+            looks.first().image?.let { first -> _state.update { it.copy(heroes = listOf(Hero(first, looks.first().recipe.name))) } }
+            val extra = withContext(Dispatchers.IO) { bundledNames().drop(1) }
+            extra.forEachIndexed { k, name ->
+                val look = looks[(k + 1) % looks.size].recipe
+                val bmp = runCatching {
+                    val raw = withContext(Dispatchers.IO) { decode(ImageDecoder.createSource(context.assets, "$ASSET_DIR/$name")) }
+                    render(raw, look, 0)
+                }.onFailure { Log.w(TAG, "hero $name: ${it.message}") }.getOrNull() ?: return@forEachIndexed
+                _state.update { it.copy(heroes = it.heroes + Hero(bmp, look.name)) }
+            }
         }
     }
+
+    private fun bundledNames(): List<String> = runCatching {
+        context.assets.list(ASSET_DIR)?.filter { it.endsWith(".jpg", true) || it.endsWith(".jpeg", true) }?.sorted()?.take(MAX_HEROES)
+    }.getOrNull().orEmpty()
 
     private data class Source(val bitmap: Bitmap, val usersPhoto: Boolean, val drStops: Int)
 
     private fun loadSource(): Source? {
         // 1. Curated photographs shipped with the build (optional; see docs/ONBOARDING.md).
-        runCatching {
-            context.assets.list(ASSET_DIR)?.filter { it.endsWith(".jpg", true) || it.endsWith(".jpeg", true) }?.sorted()?.firstOrNull()?.let { name ->
-                return Source(decode(ImageDecoder.createSource(context.assets, "$ASSET_DIR/$name")), usersPhoto = false, drStops = 0)
-            }
+        bundledNames().firstOrNull()?.let { name ->
+            runCatching { decode(ImageDecoder.createSource(context.assets, "$ASSET_DIR/$name")) }.getOrNull()
+                ?.let { return Source(it, usersPhoto = false, drStops = 0) }
         }
         // 2. The user's own unprocessed FilmCraft sources (kept for re-rendering).
         val info = runCatching { sources.list() }.getOrDefault(emptyList()).firstOrNull { !it.wideColor } ?: return null
@@ -110,5 +131,6 @@ class OnboardingViewModel @Inject constructor(
         private const val TAG = "Onboarding"
         const val ASSET_DIR = "onboarding"
         private const val MAX_SIDE = 1280
+        private const val MAX_HEROES = 5
     }
 }

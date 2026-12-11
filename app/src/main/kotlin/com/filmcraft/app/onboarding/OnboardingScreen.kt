@@ -218,15 +218,25 @@ private fun Page(page: Int, offset: Float, pager: PagerState, state: OnboardingS
 
 @Composable
 private fun WelcomeVisual(state: OnboardingState, offset: Float, tone: OnbTone) {
-    val photo = state.looks.firstOrNull()?.image ?: state.source
+    // Several bundled photographs rotate, each in its own look; otherwise the one photo in the first look.
+    val heroes = state.heroes
+    var index by remember { mutableStateOf(0) }
+    LaunchedEffect(heroes.size) {
+        if (heroes.size < 2) return@LaunchedEffect
+        while (true) { kotlinx.coroutines.delay(HERO_INTERVAL_MS); index = (index + 1) % heroes.size }
+    }
+    val hero = heroes.getOrNull(index % maxOf(1, heroes.size))
+    val photo = hero?.image ?: state.looks.firstOrNull()?.image ?: state.source
+    val lookName = hero?.lookName ?: state.looks.first().recipe.name
     if (photo != null) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                // The unprocessed photo appears first and dissolves into the rendered look.
+                // The unprocessed photo appears first and dissolves into the rendered look; then the
+                // rotation cross-fades between photographs.
                 Crossfade(photo, animationSpec = tween(900), label = "hero") { bmp ->
                     OnbPhoto(
                         bmp,
-                        if (state.sourceIsUsersPhoto) "Your photograph in the ${state.looks.first().recipe.name} recipe" else "Photograph in the ${state.looks.first().recipe.name} recipe",
+                        if (state.sourceIsUsersPhoto) "Your photograph in the $lookName recipe" else "Photograph in the $lookName recipe",
                         Modifier.fillMaxSize().graphicsLayer {
                             // Inner parallax: the photo slides inside its frame.
                             translationX = offset * size.width * 0.08f
@@ -237,12 +247,16 @@ private fun WelcomeVisual(state: OnboardingState, offset: Float, tone: OnbTone) 
                 FrameMarks(Modifier.fillMaxSize().padding(14.dp))
             }
             Spacer(Modifier.height(10.dp))
-            Text(state.looks.first().recipe.name.uppercase(), style = OnbType.Label.copy(color = tone.grey))
+            Crossfade(lookName, animationSpec = tween(600), label = "heroName") { n ->
+                Text(n.uppercase(), style = OnbType.Label.copy(color = tone.grey))
+            }
         }
     } else {
         LensComposition(offset, tone, Modifier.fillMaxSize())
     }
 }
+
+private const val HERO_INTERVAL_MS = 3600L
 
 /** Viewfinder corner marks over a photograph. */
 @Composable
