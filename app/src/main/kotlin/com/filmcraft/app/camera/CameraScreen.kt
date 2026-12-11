@@ -161,6 +161,7 @@ private fun TopInfoBar(ui: CameraUiState, vf: ViewfinderInfo, onRecipe: () -> Un
         Column(horizontalAlignment = Alignment.End) {
             Text("${ui.remainingShots}", style = FcType.Readout)
             Text(if (ui.settings.rawEnabled && ui.rawAvailable) "JPEG+RAW" else "JPEG", style = FcType.Label)
+            if (ui.settings.rawProcessing && ui.rawAvailable && ui.rawDevelopmentAvailable) Text("RAW DEV β", style = FcType.Label.copy(color = FcColors.Amber))
         }
         Spacer(Modifier.width(12.dp))
         Box(Modifier.size(36.dp).border(1.dp, FcColors.Line, CircleShape).clickable(onClick = onSettings), contentAlignment = Alignment.Center) {

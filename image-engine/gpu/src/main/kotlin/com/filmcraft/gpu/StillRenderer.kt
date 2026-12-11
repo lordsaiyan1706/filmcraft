@@ -8,6 +8,11 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import com.filmcraft.engine.lut.Lut3D
+import com.filmcraft.engine.lut.HalfFloat
+import com.filmcraft.engine.raw.DenoiseParams
+import com.filmcraft.engine.raw.LensShadingMap
+import com.filmcraft.engine.raw.RawDevelop
+import com.filmcraft.engine.raw.RawMetadata
 import com.filmcraft.engine.pipeline.SpatialParams
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.nio.ByteBuffer
@@ -20,6 +25,9 @@ import kotlin.math.min
 class StillInput(val width: Int, val height: Int, val y: ByteArray, val u: ByteArray, val v: ByteArray)
 
 class StillOutput(val processed: Bitmap, val original: Bitmap?, val gpuMs: Long, val readbackMs: Long)
+
+/** One RAW_SENSOR frame (16-bit samples, row-major, no padding) with its development data. */
+class RawInput(val data: ShortArray, val meta: RawMetadata)
 
 /**
  * Full-resolution final-photo renderer on its own GL context and thread (never the preview's).
@@ -37,6 +45,10 @@ class StillRenderer {
     private var pbuffer: EGLSurface? = null
     private var yuvProgram = 0
     private var finishProgram = 0
+    private var rawNormalize = 0
+    private var rawDemosaic = 0
+    private var rawDenoise = 0
+    private var rawCurve = 0
     private var look: ShaderLibrary.LookUniforms? = null
     private var lutTex = 0
     private var uploadedLut: Lut3D? = null
@@ -140,6 +152,138 @@ class StillRenderer {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         Gl.deleteFramebuffer(outFbo); Gl.deleteTexture(outTex)
         return bmp to readMs
+    }
+
+    /** True when this GPU can run [renderRaw] (needs half-float render targets). */
+    suspend fun supportsRaw(): Boolean = suspendCancellableCoroutine { cont ->
+        handler.post { runCatching { ensureGl(); cont.resume(halfFloatTarget) }.onFailure { cont.resumeWithException(it) } }
+    }
+
+    /**
+     * Develops a RAW frame on the GPU (see RawDevelop for the steps) and finishes it exactly like
+     * a YUV still: same LUT, sharpening, grain, dither and orientation handling.
+     */
+    suspend fun renderRaw(
+        input: RawInput, exposureGain: Double, denoise: DenoiseParams, lut: Lut3D, spatial: SpatialParams,
+        rotationDegrees: Int, mirror: Boolean, seed: Int,
+    ): StillOutput = suspendCancellableCoroutine { cont ->
+        handler.post {
+            try {
+                cont.resume(renderRawOnGlThread(input, exposureGain, denoise, lut, spatial, rotationDegrees, mirror, seed))
+            } catch (t: Throwable) {
+                Log.e(TAG, "raw render failed", t)
+                cont.resumeWithException(t)
+            }
+        }
+    }
+
+    private fun renderRawOnGlThread(
+        input: RawInput, gain: Double, dn: DenoiseParams, lut: Lut3D, spatial: SpatialParams, rotation: Int, mirror: Boolean, seed: Int,
+    ): StillOutput {
+        ensureGl()
+        check(halfFloatTarget) { "RAW development needs half-float render targets" }
+        if (rawNormalize == 0) {
+            rawNormalize = Gl.program(VERTEX, RawShaders.NORMALIZE)
+            rawDemosaic = Gl.program(VERTEX, RawShaders.DEMOSAIC)
+            rawDenoise = Gl.program(VERTEX, RawShaders.DENOISE)
+            rawCurve = Gl.program(VERTEX, RawShaders.CURVE)
+        }
+        val m = input.meta
+        val w = m.width; val h = m.height
+        require(input.data.size == w * h) { "RAW data ${input.data.size} != ${w}x$h" }
+        require(w <= maxTexture && h <= maxTexture) { "Image ${w}x$h exceeds GL_MAX_TEXTURE_SIZE $maxTexture" }
+        val t0 = SystemClock.elapsedRealtime()
+        if (uploadedLut !== lut) { lutTex = Gl.uploadLut(lutTex, lut); uploadedLut = lut }
+
+        val rawTex = Gl.texture2D(
+            GLES30.GL_R16UI, w, h, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT,
+            ByteBuffer.allocateDirect(w * h * 2).order(ByteOrder.nativeOrder()).also { it.asShortBuffer().put(input.data) }, GLES30.GL_NEAREST,
+        )
+        val shading = m.shading ?: LensShadingMap.flat()
+        val lscHalf = ByteBuffer.allocateDirect(shading.gains.size * 2).order(ByteOrder.nativeOrder())
+        shading.gains.forEach { lscHalf.putShort(HalfFloat.fromFloat(it)) }
+        lscHalf.position(0)
+        val lscTex = Gl.texture2D(GLES30.GL_RGBA16F, shading.cols, shading.rows, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, lscHalf, GLES30.GL_LINEAR)
+
+        fun commonCfa(prog: Int) {
+            GLES30.glUniform2i(GLES30.glGetUniformLocation(prog, "uSize"), w, h)
+            GLES30.glUniform4i(GLES30.glGetUniformLocation(prog, "uCfa"), m.cfa.channels[0], m.cfa.channels[1], m.cfa.channels[2], m.cfa.channels[3])
+            GLES30.glUniform2f(GLES30.glGetUniformLocation(prog, "uLscSize"), shading.cols.toFloat(), shading.rows.toFloat())
+            bindTex(1, lscTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(prog, "uLsc"), 1)
+        }
+        fun target(internal: Int, format: Int): Pair<Int, Int> {
+            val t = Gl.texture2D(internal, w, h, format, GLES30.GL_HALF_FLOAT, null, GLES30.GL_NEAREST)
+            return t to Gl.framebuffer(t)
+        }
+        GLES30.glViewport(0, 0, w, h)
+
+        // 1. normalise
+        val (nTex, nFbo) = target(GLES30.GL_R16F, GLES30.GL_RED)
+        GLES30.glUseProgram(rawNormalize)
+        commonCfa(rawNormalize)
+        bindTex(0, rawTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(rawNormalize, "uRaw"), 0)
+        GLES30.glUniform4f(GLES30.glGetUniformLocation(rawNormalize, "uBlack"), m.black[0], m.black[1], m.black[2], m.black[3])
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(rawNormalize, "uWhite"), m.white)
+        GLES30.glUniform4f(GLES30.glGetUniformLocation(rawNormalize, "uWb"), m.wbGains[0], m.wbGains[1], m.wbGains[2], m.wbGains[3])
+        Gl.drawQuad()
+        Gl.deleteTexture(rawTex); Gl.deleteFramebuffer(nFbo)
+
+        // 2. demosaic + highlights + colour matrix
+        val (linTex, linFbo) = target(GLES30.GL_RGBA16F, GLES30.GL_RGBA)
+        GLES30.glUseProgram(rawDemosaic)
+        commonCfa(rawDemosaic)
+        bindTex(0, nTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(rawDemosaic, "uN"), 0)
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(rawDemosaic, "uMinWb"), m.minWbGain)
+        GLES30.glUniformMatrix3fv(GLES30.glGetUniformLocation(rawDemosaic, "uCcm"), 1, true, m.ccm.toFloatArray(), 0)
+        drawInBands(w, h)
+        Gl.deleteTexture(nTex); Gl.deleteTexture(lscTex); Gl.deleteFramebuffer(linFbo)
+
+        // 3. noise reduction
+        val (denTex, denFbo) = target(GLES30.GL_RGBA16F, GLES30.GL_RGBA)
+        GLES30.glUseProgram(rawDenoise)
+        bindTex(0, linTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(rawDenoise, "uLin"), 0)
+        GLES30.glUniform2i(GLES30.glGetUniformLocation(rawDenoise, "uSize"), w, h)
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(rawDenoise, "uS"), (m.noise?.meanS ?: RawDevelop.DEFAULT_S).toFloat())
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(rawDenoise, "uO"), (m.noise?.meanO ?: RawDevelop.DEFAULT_O).toFloat())
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(rawDenoise, "uLuma"), dn.luma.toFloat())
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(rawDenoise, "uChroma"), dn.chroma.toFloat())
+        drawInBands(w, h)
+        Gl.deleteTexture(linTex); Gl.deleteFramebuffer(denFbo)
+
+        // 4. exposure + base curve -> display-referred
+        val (dispTex, dispFbo) = target(GLES30.GL_RGBA16F, GLES30.GL_RGBA)
+        GLES30.glUseProgram(rawCurve)
+        bindTex(0, denTex); GLES30.glUniform1i(GLES30.glGetUniformLocation(rawCurve, "uLin"), 0)
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(rawCurve, "uGain"), gain.toFloat())
+        Gl.drawQuad()
+        Gl.deleteTexture(denTex)
+
+        // 5. same finish as YUV stills
+        val rotated = rotation == 90 || rotation == 270
+        val outW = if (rotated) h else w
+        val outH = if (rotated) w else h
+        val processed = finishPass(dispTex, w, h, outW, outH, rotation, mirror, spatial, lut, seed, original = false)
+        Gl.deleteFramebuffer(dispFbo); Gl.deleteTexture(dispTex)
+        Gl.checkError("raw")
+        val total = SystemClock.elapsedRealtime() - t0
+        return StillOutput(processed.first, null, total - processed.second, processed.second)
+    }
+
+    /**
+     * Draws the full-screen quad in horizontal bands with a flush between them, so no single GPU
+     * submission of a heavy pass runs long (drivers may reset long-running work).
+     */
+    private fun drawInBands(w: Int, h: Int, bands: Int = 8) {
+        val bandH = (h + bands - 1) / bands
+        GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+        var y = 0
+        while (y < h) {
+            GLES30.glScissor(0, y, w, minOf(bandH, h - y))
+            Gl.drawQuad()
+            GLES30.glFlush()
+            y += bandH
+        }
+        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
     }
 
     /** GL driver facts that matter for still rendering (for the validation report). */

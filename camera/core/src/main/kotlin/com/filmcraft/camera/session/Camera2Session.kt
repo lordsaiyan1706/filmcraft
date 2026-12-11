@@ -263,13 +263,16 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
      * match what the user saw), copies the YUV planes out of the camera buffer immediately and,
      * when configured, writes the DNG. The camera is free again as soon as this returns.
      */
-    suspend fun capture(stillPlan: RequestPlan, rotationDegrees: Int, lensLabel: String, equivalentFocal: Float?, wantRaw: Boolean): CapturedStill =
+    suspend fun capture(
+        stillPlan: RequestPlan, rotationDegrees: Int, lensLabel: String, equivalentFocal: Float?,
+        saveDng: Boolean, rawData: Boolean = false,
+    ): CapturedStill =
         mutex.withLock {
             val t0 = SystemClock.elapsedRealtime()
             val dev = device ?: error("Camera not open")
             val ses = session ?: error("Session not configured")
             val yuvR = yuvReader ?: error("Still stream not available")
-            val rawR = if (wantRaw) rawReader else null
+            val rawR = if (saveDng || rawData) rawReader else null
             val s = spec!!
             if (stillPlan.ae == AePlan.ON_AUTO_FLASH || stillPlan.ae == AePlan.ON_ALWAYS_FLASH) runPrecapture(dev, ses, s, stillPlan)
 
@@ -316,15 +319,24 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
             } finally {
                 yuvImage.close()
             }
+            var raw: RawFrame? = null
+            var rawNote: String? = null
             if (rawImage != null) {
                 try {
-                    dng = withContext(Dispatchers.IO) { writeDng(rawImage, result, rotationDegrees) }
+                    if (rawData) {
+                        when (val r = withContext(Dispatchers.Default) { RawExtractor.extract(rawImage, result, characteristics!!) }) {
+                            is RawExtractor.Result.Ok -> raw = r.frame
+                            is RawExtractor.Result.Unavailable -> rawNote = r.reason
+                        }
+                    }
+                    if (saveDng) dng = withContext(Dispatchers.IO) { writeDng(rawImage, result, rotationDegrees) }
                 } catch (t: Throwable) {
-                    Log.e(TAG, "DNG write failed", t)
+                    Log.e(TAG, "RAW handling failed", t)
+                    rawNote = t.message ?: t.javaClass.simpleName
                 } finally {
                     rawImage.close()
                 }
-            }
+            } else if (rawData) rawNote = "no RAW frame delivered"
             plan?.let { handler.post { startRepeating(it) } }
             val meta = CaptureMetadata(
                 timestampNs = ts,
@@ -343,7 +355,7 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                 mirror = s.module.facing == com.filmcraft.camera.capabilities.Facing.FRONT,
                 appliedDrStops = stillPlan.appliedDrStops,
             )
-            CapturedStill(frame, dng, meta, SystemClock.elapsedRealtime() - t0)
+            CapturedStill(frame, dng, meta, SystemClock.elapsedRealtime() - t0, raw, rawNote)
         }
 
     private suspend fun runPrecapture(dev: CameraDevice, ses: CameraCaptureSession, s: SessionSpec, p: RequestPlan) {

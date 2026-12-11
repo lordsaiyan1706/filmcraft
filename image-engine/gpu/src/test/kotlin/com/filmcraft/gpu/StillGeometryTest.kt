@@ -33,3 +33,16 @@ class StillGeometryTest {
         assertEquals(-0.8f, ShaderLibrary.sharpAmount(-1.0), 1e-6f)
     }
 }
+
+class RawShaderTextTest {
+    @Test fun generatedShadersHaveNoUnresolvedTemplatesAndPlainDecimals() {
+        listOf(RawShaders.NORMALIZE, RawShaders.DEMOSAIC, RawShaders.DENOISE, RawShaders.CURVE).forEach { src ->
+            org.junit.Assert.assertFalse(src.contains("$"))
+            org.junit.Assert.assertFalse("exponent notation is not valid GLSL here", Regex("[0-9]E-?[0-9]").containsMatchIn(src))
+            org.junit.Assert.assertTrue(src.startsWith("#version 300 es"))
+        }
+        org.junit.Assert.assertTrue(RawShaders.DENOISE.contains("/ 4.5)"))   // 2 * 1.5^2
+        org.junit.Assert.assertTrue(RawShaders.DENOISE.contains("/ 32.0)"))  // 2 * 4^2
+        org.junit.Assert.assertTrue(RawShaders.CURVE.contains("0.35"))
+    }
+}

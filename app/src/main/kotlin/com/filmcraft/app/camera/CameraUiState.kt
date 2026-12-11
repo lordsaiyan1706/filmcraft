@@ -47,6 +47,8 @@ data class CameraUiState(
     val editingDirty: Boolean = false,
     /** Showing the unprocessed camera image (before/after compare). */
     val compare: Boolean = false,
+    /** GPU supports FilmCraft RAW development (half-float render targets). */
+    val rawDevelopmentAvailable: Boolean = false,
 ) {
     /** What the viewfinder and the shutter currently use. */
     val activeLook: Recipe? get() = editing ?: recipe

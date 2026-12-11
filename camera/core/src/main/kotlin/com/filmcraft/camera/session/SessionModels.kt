@@ -80,4 +80,8 @@ class CapturedStill(
     val metadata: CaptureMetadata,
     /** ms from shutter press to frame data copied out of the camera buffers. */
     val acquisitionMs: Long,
+    /** RAW frame for FilmCraft's own development, when requested and available. */
+    val raw: RawFrame? = null,
+    /** Why [raw] is missing although it was requested. */
+    val rawUnavailableReason: String? = null,
 )

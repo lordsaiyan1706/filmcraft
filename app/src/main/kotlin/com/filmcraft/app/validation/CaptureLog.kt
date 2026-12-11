@@ -26,6 +26,14 @@ data class CaptureRecord(
     val dngName: String? = null,
     val rawStreamSize: SizeI?,
     val recipeId: String,
+    /** "ISP" or "RAW". */
+    val pipeline: String = "ISP",
+    /** RAW only: exposure gain chosen to match the camera's processed frame, in EV. */
+    val rawExposureEv: Double? = null,
+    /** Why RAW development was not used although it was on. */
+    val rawFallbackReason: String? = null,
+    /** RAW only: the camera-processed version saved for comparison. */
+    val ispVersion: Uri? = null,
 )
 
 @Singleton

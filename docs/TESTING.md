@@ -72,6 +72,15 @@ The GPU checks also run as instrumented tests (no camera needed):
    **IMPORT** an exported `.fcrecipe` file; it appears under "My recipes" as imported.
 6. Close and reopen the app: the active look should appear almost immediately (LUT cache).
 
+## RAW development checks (0.5.0, beta)
+1. Settings → enable **Develop photos from RAW (beta)** and **Also keep an unprocessed JPEG**.
+   The top bar shows **RAW DEV β**.
+2. Take photos in good light, indoors, and in low light. Each shot saves `FC_…jpg` (RAW-developed),
+   `FC_…_isp.jpg` (camera-processed, same recipe) and `FC_…_original.jpg` (camera, no recipe).
+   Compare the first two: brightness should match; look at noise, detail, colour and highlights.
+3. Run the self-test: **RAW development (GPU vs reference)** must PASS; **RAW development (last
+   photo)** shows the exposure correction used.
+
 ## Recipe files
 Recipes are JSON with extension `.fcrecipe`:
 ```json

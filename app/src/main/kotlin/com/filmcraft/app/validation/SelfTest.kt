@@ -16,6 +16,15 @@ import com.filmcraft.engine.validation.ParityLimits
 import com.filmcraft.engine.validation.ParityStats
 import com.filmcraft.gpu.StillInput
 import com.filmcraft.gpu.StillRenderer
+import com.filmcraft.gpu.RawInput
+import com.filmcraft.engine.raw.CfaPattern
+import com.filmcraft.engine.raw.DenoiseParams
+import com.filmcraft.engine.raw.LensShadingMap
+import com.filmcraft.engine.raw.NoiseModel
+import com.filmcraft.engine.raw.RawDevelop
+import com.filmcraft.engine.raw.RawMetadata
+import com.filmcraft.engine.raw.SyntheticRaw
+import kotlin.math.roundToInt
 import com.filmcraft.recipe.BuiltInRecipes
 import com.filmcraft.recipe.RecipeCompiler
 import com.filmcraft.storage.dng.DngInspector
@@ -51,6 +60,7 @@ class SelfTest(
         step("GPU") { listOf(gpuInfo()) }
         step("colour parity") { gpuParity() }
         step("geometry") { listOf(gpuGeometry()) }
+        step("RAW development") { listOf(rawParity()) + lastRawCapture() }
         step("LUT bake") { listOf(lutBakeTiming()) }
         step("DNG") { latestDng() }
         step("performance") { benchmarks() }
@@ -134,6 +144,63 @@ class SelfTest(
             if (failures.isEmpty()) "${cases.size} orientations, $compared pixels compared" else failures.joinToString("; "),
         )
     }
+
+    /**
+     * GPU RAW development vs. the double-precision reference on a synthetic GBRG frame with lens
+     * shading, white balance, a colour matrix and sensor-like noise. LUT identity, no grain.
+     */
+    suspend fun rawParity(): CheckResult {
+        if (!still.supportsRaw()) return CheckResult("raw.parity", "RAW development (GPU vs reference)", CheckStatus.SKIPPED, "GPU lacks half-float render targets")
+        val w = 192; val h = 144
+        val noise = NoiseModel(DoubleArray(4) { 2e-4 }, DoubleArray(4) { 4e-6 })
+        val shading = LensShadingMap(5, 4, FloatArray(80) { i -> val cell = i / 4; val c = cell % 5; val r = cell / 5; (1.0 + 0.12 * ((c - 2) * (c - 2) + (r - 1.5) * (r - 1.5))).toFloat() })
+        val meta = RawMetadata(
+            w, h, CfaPattern.GBRG, floatArrayOf(64f, 64f, 64f, 64f), 1023f, floatArrayOf(2.05f, 1f, 1f, 1.62f),
+            com.filmcraft.engine.math.Mat3.of(1.62, -0.48, -0.14, -0.22, 1.47, -0.25, 0.04, -0.58, 1.54), noise, shading,
+        )
+        val rnd = java.util.Random(11)
+        val scene = SyntheticRaw.smoothScene(w, h)
+        val mosaic = SyntheticRaw.mosaic(scene, meta).let { m ->
+            ShortArray(m.size) { i -> (m[i] + rnd.nextGaussian() * 2.5).roundToInt().coerceIn(0, 1023).toShort() }
+        }
+        val gain = 1.4
+        val expected = withContext(Dispatchers.Default) { RawDevelop.develop(mosaic, meta, gain) }
+        val out = still.renderRaw(RawInput(mosaic, meta), gain, DenoiseParams(), identityLut, noSpatial, 0, false, 1)
+        val bmp = out.processed
+        val px = IntArray(w * h).also { bmp.getPixels(it, 0, w, 0, 0, w, h) }
+        bmp.recycle()
+        val errors = ArrayList<Double>()
+        for (y in 8 until h - 8) for (x in 8 until w - 8) {
+            val c = px[y * w + x]; val o = (y * w + x) * 3
+            val e = maxOf(abs(((c shr 16) and 0xFF) - expected[o] * 255), abs(((c shr 8) and 0xFF) - expected[o + 1] * 255), abs((c and 0xFF) - expected[o + 2] * 255))
+            errors += e
+        }
+        errors.sort()
+        val mean = errors.average(); val p99 = errors[(errors.size - 1) * 99 / 100]; val mx = errors.last()
+        val pass = mean <= 1.0 && p99 <= 3.0 && mx <= 8.0
+        return CheckResult(
+            "raw.parity", "RAW development (GPU vs reference)", if (pass) CheckStatus.PASS else CheckStatus.FAIL,
+            "demosaic + shading + WB + matrix + noise reduction + tone, 8-bit levels: mean %.2f, p99 %.2f, max %.2f (limits 1 / 3 / 8), %d px, GPU %d ms".format(
+                mean, p99, mx, errors.size, out.gpuMs,
+            ),
+            mapOf("mean" to mean, "p99" to p99, "max" to mx),
+        )
+    }
+
+    fun lastRawCapture(): List<CheckResult> {
+        val rec = captureLog?.records?.value?.lastOrNull { it.pipeline == "RAW" || it.rawFallbackReason != null } ?: return emptyList()
+        return listOf(
+            CheckResult(
+                "raw.capture", "RAW development (last photo)",
+                if (rec.pipeline == "RAW") CheckStatus.INFO else CheckStatus.WARN,
+                if (rec.pipeline == "RAW") "developed from RAW, exposure match %+.2f EV%s".format(rec.rawExposureEv ?: 0.0, if (rec.ispVersion != null) ", camera-processed comparison saved" else "")
+                else "fell back to camera processing: ${rec.rawFallbackReason}",
+                rec.rawExposureEv?.let { mapOf("exposureEv" to it) } ?: emptyMap(),
+            ),
+        )
+    }
+
+    private val identityLut by lazy { Lut3D.identity(Lut3D.DEFAULT_SIZE) }
 
     suspend fun lutBakeTiming(): CheckResult = withContext(Dispatchers.Default) {
         val params = RecipeCompiler.compile(BuiltInRecipes.DEFAULT).color

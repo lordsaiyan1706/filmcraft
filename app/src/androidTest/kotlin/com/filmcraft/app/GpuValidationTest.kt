@@ -44,6 +44,12 @@ class GpuValidationTest {
         assertEquals(r.detail, CheckStatus.PASS, r.status)
     }
 
+    @Test fun rawDevelopmentMatchesReference() = runBlocking {
+        val r = selfTest.rawParity()
+        println("${r.status} ${r.title}: ${r.detail}")
+        assert(r.status == CheckStatus.PASS || r.status == CheckStatus.SKIPPED) { r.detail }
+    }
+
     @Test fun reportsGpuInfo() = runBlocking {
         val r = selfTest.gpuInfo()
         println("${r.status} ${r.title}: ${r.detail}")

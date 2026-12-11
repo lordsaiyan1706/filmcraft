@@ -176,12 +176,36 @@ used before loads in milliseconds and a changed engine never serves stale looks.
 moves, a 33³ LUT is shown (≈8x cheaper) and the 65³ follows 300 ms after the last change; a
 photo taken meanwhile is always rendered with the 65³ LUT.
 
+### RAW development (phase 4, beta)
+When enabled, each shot captures the RAW_SENSOR frame alongside the YUV frame. The RAW frame is
+developed on the GPU (`StillRenderer.renderRaw`, mirrored step by step by the double-precision
+reference `RawDevelop`):
+
+1. normalise with the frame's dynamic black/white levels, lens-shading map
+   (`STATISTICS_LENS_SHADING_CORRECTION_MAP`, requested for RAW captures) and white-balance gains
+   (`COLOR_CORRECTION_GAINS`);
+2. Malvar-He-Cutler demosaic (5x5 gradient-corrected; exact for linear fields, tested);
+3. highlight clamp at the weakest-gain channel's clip level (neutral, never magenta, highlights);
+4. the frame's own `COLOR_CORRECTION_TRANSFORM` (camera RGB -> linear sRGB);
+5. joint-bilateral noise reduction (luma 5x5, chroma 7x7 taps at stride 2) with range limits from
+   the frame's `SENSOR_NOISE_PROFILE`; strength follows the recipe's noise-reduction setting;
+6. exposure gain + filmic base curve (rational ACES-fit approximation, mostly hue-preserving) +
+   sRGB encoding, giving a display-referred image that enters the colour engine exactly where the
+   camera's YUV would — so every recipe and LUT is shared by both paths.
+
+Exposure is matched per shot: the gain makes the developed image's median brightness equal to the
+camera-processed frame's (what the viewfinder showed), bounded to +-3 EV. Nothing essential is
+guessed: if a frame lacks black/white levels, gains or a colour matrix, the photo falls back to the
+camera-processed path and the app says why. The viewfinder remains ISP-based, which is why the
+feature is labelled beta.
+
 ## 6. Standard Android vs custom
 
 | Area | Standard (platform) | Custom (FilmCraft) |
 |---|---|---|
 | Sensor readout, demosaic, AE/AF/AWB, NR | Camera2 / Samsung ISP | — |
 | Colour rendering, tone, film looks | — | parametric engine + LUT |
+| RAW development (opt-in) | RAW_SENSOR + per-frame metadata | demosaic, shading, WB, CCM, NR, base curve (GPU) |
 | Grain, sharpening, dither | — (ISP edge mode set to HIGH_QUALITY for stills) | GLSL |
 | DR modes | AE comp / ISO | exposure plan + engine headroom |
 | RAW | `DngCreator` | — |
@@ -209,7 +233,7 @@ photo taken meanwhile is always rendered with the 65³ LUT.
 | 1 | Engine, recipe system, capability discovery, request planning | done, host-tested |
 | 2 | Camera2 session, GPU preview/still, export, UI, perf monitor | done, compiles; not device-validated |
 | 3 | On-device validation: self-test (GPU colour parity, rotation, DNG structure, measured fps benchmark, capture timing), instrumented GPU tests | done on S25U: colour + geometry PASS; DNG check and fps benchmark still to run |
-| 4 | RAW-domain pipeline: demosaic + colour matrix from RAW_SENSOR into the engine's scene-linear input mode (already supported by `InputEncoding.SCENE_LINEAR`); Display P3 output | |
+| 4 | RAW development (beta, opt-in): own demosaic, shading, WB, colour matrix, noise reduction, filmic base curve, exposure matched to the ISP frame; feeds the same engine/LUT | done (host-tested; device check pending). Display P3 output moved to phase 8 |
 | 5 | Recipe editor with live preview (fast 33³ LUT while dragging, 65³ when idle and for every photo), hold-to-compare, user library (favourites, duplicate, rename, delete), `.fcrecipe` import/export, disk LUT cache, recipe noise-reduction mapped to HAL modes | done (host-tested; device check pending) |
 | 6 | Multi-frame: burst align/merge for noise and HDR where reliable | |
 | 7 | Gallery with before/after (unprocessed copy already saved), re-render with another recipe | |

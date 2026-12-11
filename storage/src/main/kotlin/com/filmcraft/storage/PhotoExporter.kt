@@ -34,6 +34,8 @@ data class ExportMetadata(
     val recipeName: String,
     val profileName: String,
     val recipeId: String,
+    /** How the image was developed: "ISP" (camera-processed YUV) or "RAW" (FilmCraft development). */
+    val pipeline: String = "ISP",
 )
 
 data class SavedPhoto(val uri: Uri, val bytes: Long, val encodeMs: Long, val saveMs: Long)
@@ -110,7 +112,7 @@ class PhotoExporter @Inject constructor(private val context: Context) {
         m.equivalentFocalMm?.let { exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, it.roundToInt().toString()) }
         exif.setAttribute(ExifInterface.TAG_FLASH, if (m.flashFired) "1" else "0")
         exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, "${m.recipeName} (${m.profileName})")
-        exif.setAttribute(ExifInterface.TAG_USER_COMMENT, "FilmCraft recipe=${m.recipeId}; profile=${m.profileName}")
+        exif.setAttribute(ExifInterface.TAG_USER_COMMENT, "FilmCraft recipe=${m.recipeId}; profile=${m.profileName}; pipeline=${m.pipeline}")
         exif.saveAttributes()
     }
 

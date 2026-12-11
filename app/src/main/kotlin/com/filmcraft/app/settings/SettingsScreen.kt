@@ -56,6 +56,16 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
         )
         Section("CAPTURE")
         Toggle("Save RAW (DNG) alongside JPEG", s.rawEnabled, enabled = ui.rawAvailable) { v -> vm.updateSettings { it.copy(rawEnabled = v) } }
+        Toggle("Develop photos from RAW (beta)", s.rawProcessing, enabled = ui.rawAvailable && ui.rawDevelopmentAvailable) { v ->
+            vm.updateSettings { it.copy(rawProcessing = v) }
+        }
+        Text(
+            "Photos are developed from the sensor's RAW data by FilmCraft (demosaic, colour matrix, noise reduction, " +
+                "tone) instead of the camera's processing, with brightness matched to the viewfinder. The viewfinder " +
+                "still shows the camera's processing, so noise and detail can differ. With the option below on, the " +
+                "camera-processed version (_isp) is saved too for comparison.",
+            style = FcType.Caption,
+        )
         Toggle("Also keep an unprocessed JPEG of each shot", s.keepOriginal) { v -> vm.updateSettings { it.copy(keepOriginal = v) } }
         Text("JPEG quality", style = FcType.Body, modifier = Modifier.padding(top = 8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {

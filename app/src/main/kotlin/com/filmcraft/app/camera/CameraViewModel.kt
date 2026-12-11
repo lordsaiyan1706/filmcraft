@@ -45,6 +45,11 @@ import com.filmcraft.gpu.OverlayOptions
 import com.filmcraft.gpu.PreviewRenderer
 import com.filmcraft.gpu.StillInput
 import com.filmcraft.gpu.StillRenderer
+import com.filmcraft.gpu.StillOutput
+import com.filmcraft.gpu.RawInput
+import com.filmcraft.engine.raw.DenoiseParams
+import com.filmcraft.engine.raw.ExposureMatch
+import com.filmcraft.engine.raw.RawDevelop
 import com.filmcraft.recipe.BuiltInRecipes
 import com.filmcraft.recipe.HalAwb
 import com.filmcraft.recipe.Recipe
@@ -149,6 +154,7 @@ class CameraViewModel @Inject constructor(
                 if (changed) refresh()
             }
         }
+        viewModelScope.launch { rawGpu = runCatching { still.supportsRaw() }.getOrDefault(false); _ui.update { it.copy(rawDevelopmentAvailable = rawGpu) } }
         viewModelScope.launch { loadLenses() }
         viewModelScope.launch { samplePerformance() }
         viewModelScope.launch {
@@ -266,7 +272,7 @@ class CameraViewModel @Inject constructor(
         val settings = _ui.value.settings
         val rawAvailable = module.supportsRaw && module.stream(Fmt.RAW_SENSOR) != null
         val yuv = chooseStillSize(module)
-        val raw = if (settings.rawEnabled && rawAvailable) module.stream(Fmt.RAW_SENSOR)?.max else null
+        val raw = if ((settings.rawEnabled || settings.rawProcessing) && rawAvailable) module.stream(Fmt.RAW_SENSOR)?.max else null
         _ui.update { it.copy(module = module, rawAvailable = rawAvailable, previewAspect = previewAspect(previewSize, rotated)) }
         // Plan first so the session starts streaming with the right settings.
         refresh(applyNow = true)
@@ -314,7 +320,12 @@ class CameraViewModel @Inject constructor(
             notify(if (s.rawEnabled) "RAW on: each photo also saves a .dng file (preview looks the same)" else "RAW off: JPEG only")
         }
         settingsLoaded = true
-        if (prev.rawEnabled != s.rawEnabled && openedCameraId != null) {
+        if (settingsLoaded && prev.rawProcessing != s.rawProcessing) {
+            notify(if (s.rawProcessing) "RAW development on (beta): photos are developed from sensor data" else "RAW development off")
+        }
+        val rawStreamWas = prev.rawEnabled || prev.rawProcessing
+        val rawStreamNow = s.rawEnabled || s.rawProcessing
+        if (rawStreamWas != rawStreamNow && openedCameraId != null) {
             openedCameraId = null
             ensureOpen(force = true)
         }
@@ -586,10 +597,11 @@ class CameraViewModel @Inject constructor(
         val t0 = SystemClock.elapsedRealtime()
         val orientation = deviceOrientation
         val rotation = stillRotation(module.sensorOrientation, orientation, module.facing)
-        val wantRaw = st.settings.rawEnabled && st.rawAvailable
+        val saveDng = st.settings.rawEnabled && st.rawAvailable
+        val rawDev = st.settings.rawProcessing && st.rawAvailable && rawGpu
         viewModelScope.launch {
             val shot = try {
-                session.capture(pair.plan, rotation, lens.label, lens.equivalentFocalMm, wantRaw)
+                session.capture(pair.plan, rotation, lens.label, lens.equivalentFocalMm, saveDng = saveDng, rawData = rawDev)
             } catch (t: Throwable) {
                 Log.e(TAG, "capture failed", t)
                 _ui.update { it.copy(capturing = false, message = "Capture failed: ${t.message}") }
@@ -617,10 +629,33 @@ class CameraViewModel @Inject constructor(
             applied0.copy(look = applied0.look.copy(lut = lut, full = true))
         }
         val f = shot.yuv
-        val out = still.render(
-            StillInput(f.width, f.height, f.y, f.u, f.v), pair.look.lut, pair.look.spatial,
-            shot.metadata.rotationDegrees, mirror = false, seed = Random.nextInt(), alsoOriginal = settings.keepOriginal,
-        )
+        val seed = Random.nextInt()
+        val raw = shot.raw
+        var rawEv: Double? = null
+        var ispOut: StillOutput? = null
+        val out = if (raw != null) {
+            // FilmCraft development: brightness matched to the camera's own image of this frame.
+            val gain = withContext(Dispatchers.Default) {
+                ExposureMatch.gain(ispLumaSamples(f, RAW_MATCH_STRIDE), RawDevelop.luminanceSamples(raw.data, raw.meta, RAW_MATCH_STRIDE))
+            }
+            rawEv = kotlin.math.ln(gain) / kotlin.math.ln(2.0)
+            if (settings.keepOriginal) {
+                // Beta comparison: also keep the camera-processed version with the same recipe.
+                ispOut = still.render(
+                    StillInput(f.width, f.height, f.y, f.u, f.v), pair.look.lut, pair.look.spatial,
+                    shot.metadata.rotationDegrees, mirror = false, seed = seed, alsoOriginal = true,
+                )
+            }
+            still.renderRaw(
+                RawInput(raw.data, raw.meta), gain, rawDenoise(pair.recipe), pair.look.lut, pair.look.spatial,
+                shot.metadata.rotationDegrees, mirror = false, seed = seed,
+            )
+        } else {
+            still.render(
+                StillInput(f.width, f.height, f.y, f.u, f.v), pair.look.lut, pair.look.spatial,
+                shot.metadata.rotationDegrees, mirror = false, seed = seed, alsoOriginal = settings.keepOriginal,
+            )
+        }
         val m = shot.metadata
         val recipe = pair.recipe
         val profile = FilmProfiles.byId(recipe.film.profileId)?.displayName ?: recipe.film.profileId
@@ -629,15 +664,17 @@ class CameraViewModel @Inject constructor(
             focalLengthMm = m.focalLengthMm, equivalentFocalMm = m.equivalentFocalMm,
             lensDescription = "${android.os.Build.MODEL} ${m.lensLabel}x (camera ${m.cameraId}${m.physicalId?.let { "/$it" } ?: ""})",
             flashFired = m.flashFired, recipeName = recipe.name, profileName = profile, recipeId = recipe.id,
+            pipeline = if (raw != null) "RAW" else "ISP",
         )
         val base = PhotoExporter.baseName(m.wallTimeMs)
         val saveStart = SystemClock.elapsedRealtime()
         val saved = exporter.saveJpeg(out.processed, settings.jpegQuality, exportMeta, base)
-        val originalUri = out.original?.let { exporter.saveJpeg(it, settings.jpegQuality, exportMeta, base, "_original").uri }
+        val originalUri = (out.original ?: ispOut?.original)?.let { exporter.saveJpeg(it, settings.jpegQuality, exportMeta.copy(pipeline = "ISP"), base, "_original").uri }
+        val ispUri = ispOut?.processed?.let { exporter.saveJpeg(it, settings.jpegQuality, exportMeta.copy(pipeline = "ISP"), base, "_isp").uri }
         val dngUri = shot.dng?.let { exporter.saveDng(it, base, m.wallTimeMs) }
         val saveMs = SystemClock.elapsedRealtime() - saveStart
         val w = out.processed.width; val h = out.processed.height
-        out.processed.recycle(); out.original?.recycle()
+        out.processed.recycle(); out.original?.recycle(); ispOut?.processed?.recycle(); ispOut?.original?.recycle()
         perf.onCapture(
             CaptureTiming(
                 acquisitionMs = shot.acquisitionMs, processingMs = out.gpuMs + out.readbackMs, encodeAndSaveMs = saveMs,
@@ -650,6 +687,8 @@ class CameraViewModel @Inject constructor(
                 rotationDegrees = m.rotationDegrees, deviceOrientation = orientationAtCapture, outputWidth = w, outputHeight = h,
                 jpeg = saved.uri, original = originalUri, dng = dngUri, dngName = dngUri?.let { "$base.dng" },
                 rawStreamSize = (_ui.value.session as? SessionState.Active)?.streams?.raw, recipeId = recipe.id,
+                pipeline = if (raw != null) "RAW" else "ISP", rawExposureEv = rawEv,
+                rawFallbackReason = shot.rawUnavailableReason, ispVersion = ispUri,
             ),
         )
         val avg = (settings.avgJpegBytes * 0.8 + saved.bytes * 0.2).toLong()
@@ -657,6 +696,9 @@ class CameraViewModel @Inject constructor(
         _ui.update { it.copy(lastPhotoUri = saved.uri) }
         notify(
             when {
+                shot.rawUnavailableReason != null -> "Saved (camera-processed): RAW development unavailable — ${shot.rawUnavailableReason}"
+                raw != null && dngUri != null -> "Saved RAW-developed JPEG + DNG"
+                raw != null -> "Saved RAW-developed JPEG"
                 dngUri != null -> "Saved JPEG + DNG"
                 settings.rawEnabled && _ui.value.rawAvailable -> "Saved JPEG — RAW was requested but no RAW frame arrived"
                 else -> "Saved JPEG"
@@ -665,6 +707,24 @@ class CameraViewModel @Inject constructor(
     }
 
     fun lastPhoto(): Uri? = _ui.value.lastPhotoUri
+
+    /** True when this GPU can develop RAW frames (checked once). */
+    private var rawGpu = false
+
+    /** Recipe noise reduction -> RAW denoise strengths (standard / low / off). */
+    private fun rawDenoise(r: Recipe): DenoiseParams = when {
+        r.texture.noiseReduction <= -3.0 -> DenoiseParams(luma = 0.0, chroma = 0.5)
+        r.texture.noiseReduction <= -1.0 -> DenoiseParams(luma = 0.5, chroma = 0.8)
+        else -> DenoiseParams()
+    }
+
+    /** Luma of the camera-processed frame, every [stride] pixels (for RAW exposure matching). */
+    private fun ispLumaSamples(f: com.filmcraft.camera.session.YuvFrame, stride: Int): DoubleArray {
+        val out = ArrayList<Double>()
+        var y = 0
+        while (y < f.height) { var x = 0; while (x < f.width) { out += (f.y[y * f.width + x].toInt() and 0xFF) / 255.0; x += stride }; y += stride }
+        return out.toDoubleArray()
+    }
 
     /** Measures the live preview for [seconds] at the current settings (see BenchmarkResult). */
     fun startBenchmark(seconds: Int = 10) {
@@ -714,6 +774,7 @@ class CameraViewModel @Inject constructor(
         private const val MAX_PENDING = 3
         private val BAKE_THREADS = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
         private const val PREVIEW_LUT_SIZE = 33
+        private const val RAW_MATCH_STRIDE = 16
         private const val FULL_BAKE_IDLE_MS = 300L
         private const val INTERACTIVE_DEBOUNCE_MS = 24L
 

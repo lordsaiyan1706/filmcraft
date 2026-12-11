@@ -22,9 +22,14 @@ camera run at 30 fps with ~1.3–2.8 ms GPU per frame. Still unverified:
 * `EXT_disjoint_timer_query` availability (GPU ms shows "n/a" without it).
 
 ## Image pipeline
-* **Input is the ISP's processed YUV**, already tone-mapped and colour-rendered by Samsung. The
-  engine's base tone curve is near-identity for this reason. Looks will vary with Samsung's
-  scene-dependent processing more than they would from RAW. A RAW-domain path is Phase 4.
+* **By default the input is the ISP's processed YUV**, already tone-mapped and colour-rendered by
+  Samsung; looks vary with Samsung's scene-dependent processing.
+* **RAW development (beta)** is single-frame: no multi-frame noise reduction or HDR merge, so at
+  high ISO it is noisier than Samsung's processing; no local tone mapping (shadows are not lifted
+  the way the ISP lifts them); highlights are clamped at the weakest-gain channel (no highlight
+  reconstruction); the viewfinder shows the ISP rendering, so detail and noise differ from the
+  preview. Brightness is matched to the ISP frame by median only. GPU-vs-reference agreement is
+  checked by the self-test; image quality against Samsung's processing has not been evaluated yet.
 * Film profiles were designed numerically against reference patches; they have **not** been tuned
   against real S25U photographs. Expect revisions.
 * Kelvin white balance without HAL CCT support (pre-Android 16 or unsupported HAL) uses HAL
