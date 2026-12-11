@@ -33,6 +33,8 @@ object FcType {
     val Label = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = FcColors.Muted, letterSpacing = 1.4.sp)
     val Title = TextStyle(fontFamily = FontFamily.Serif, fontSize = 22.sp, fontWeight = FontWeight.Normal, color = FcColors.Paper, letterSpacing = 0.3.sp)
     val Body = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, color = FcColors.Paper, lineHeight = 20.sp)
+    /** Small monospaced caps for instrument labels, chips and section captions. */
+    val Mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = FcColors.Paper, letterSpacing = 1.2.sp)
     val Caption = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 12.sp, color = FcColors.Muted, lineHeight = 16.sp)
 }
 

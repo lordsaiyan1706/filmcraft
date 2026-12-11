@@ -59,6 +59,16 @@ import com.filmcraft.camera.controls.FocusMode
 import com.filmcraft.camera.session.SessionState
 import com.filmcraft.camera.session.LensCheck
 import com.filmcraft.design.FcChip
+import com.filmcraft.design.FcSegmented
+import com.filmcraft.design.FcTile
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.filmcraft.design.FcColors
 import com.filmcraft.design.FcType
 import com.filmcraft.design.LensSelector
@@ -83,6 +93,7 @@ fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary:
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var showRecipes by remember { mutableStateOf(false) }
+    var quickOpen by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycle) {
         val obs = LifecycleEventObserver { _, e ->
@@ -108,6 +119,14 @@ fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary:
         TopInfoBar(ui, vf, onRecipe = { showRecipes = true }, onSettings = onOpenSettings)
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
             Viewfinder(vm, ui, vf)
+            // Quick settings: slides up over the bottom of the viewfinder; tap outside to close.
+            if (quickOpen) Box(Modifier.fillMaxSize().clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) { quickOpen = false })
+            androidx.compose.animation.AnimatedVisibility(
+                visible = quickOpen && ui.editing == null,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(240)) { it / 3 } + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200)),
+                exit = androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(200)) { it / 3 } + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)),
+            ) { QuickPanel(vm, ui) }
         }
         val draft = ui.editing
         if (draft != null) {
@@ -117,7 +136,8 @@ fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary:
                 onChange = vm::updateDraft, onSave = vm::saveDraft, onCancel = vm::discardDraft, onCompare = vm::setCompare,
             )
         } else {
-            ControlDeck(vm, ui, vf, onGallery = { onOpenGallery(ui.lastPhotoUri) }, onRecipe = { showRecipes = true })
+            ControlDeck(vm, ui, vf, onGallery = { onOpenGallery(ui.lastPhotoUri) }, onRecipe = { showRecipes = true },
+                quickOpen = quickOpen, onQuick = { quickOpen = !quickOpen })
         }
     }
     if (showRecipes) RecipeSheet(
@@ -244,6 +264,7 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderInf
 private fun StatusBadges(ui: CameraUiState, vf: ViewfinderInfo, modifier: Modifier) {
     val badges = buildList {
         if (ui.compare) add("BEFORE (NO RECIPE)")
+        if (ui.controls.flash != FlashMode.OFF) add("FLASH ${ui.controls.flash.label.uppercase()}")
         if (ui.night) add(ui.nightProgress?.let { "NIGHT · HOLD STILL ${it}%" } ?: "NIGHT")
         if (ui.controls.aeLock) add("AE-L")
         if (ui.controls.awbLock) add("AWB-L")
@@ -268,13 +289,16 @@ private fun StatusBadges(ui: CameraUiState, vf: ViewfinderInfo, modifier: Modifi
 }
 
 @Composable
-private fun ControlDeck(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderInfo, onGallery: () -> Unit, onRecipe: () -> Unit) {
+private fun ControlDeck(
+    vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderInfo, onGallery: () -> Unit, onRecipe: () -> Unit,
+    quickOpen: Boolean, onQuick: () -> Unit,
+) {
     val module = ui.module
     val manual = ui.controls.exposureMode == ExposureMode.MANUAL
     val c = ui.controls
-    Column(Modifier.fillMaxWidth().background(FcColors.Body).padding(top = 8.dp, bottom = 12.dp)) {
+    Column(Modifier.fillMaxWidth().background(FcColors.Ink).padding(top = 10.dp, bottom = 14.dp)) {
         // Readouts: in AUTO they show what the camera measured; in MANUAL what the user set.
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             val iso = if (manual) c.iso else vf.live.iso?.let { it * (1 shl (ui.plan?.appliedDrStops ?: 0)) }
             val shutter = if (manual) c.exposureTimeNs else vf.live.exposureTimeNs
             Readout("ISO", iso?.toString() ?: "—", highlight = ui.manualParam == ManualParam.ISO,
@@ -288,43 +312,146 @@ private fun ControlDeck(vm: CameraViewModel, ui: CameraUiState, vf: ViewfinderIn
                 highlight = ui.manualParam == ManualParam.FOCUS,
                 onClick = if (module?.supportsManualFocus == true) ({ vm.selectManualParam(ManualParam.FOCUS) }) else null)
         }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (ui.nightAvailable || ui.night) FcChip("NIGHT", ui.night, vm::toggleNight)
-            FcChip("AUTO", !manual, { vm.setExposureMode(ExposureMode.AUTO) })
-            FcChip("MANUAL", manual, { vm.setExposureMode(ExposureMode.MANUAL) }, enabled = module?.supportsManualSensor == true && !ui.night)
-            FcChip("FLASH ${c.flash.label.uppercase()}", c.flash != FlashMode.OFF, vm::cycleFlash, enabled = module?.flashAvailable == true && !ui.night)
-            FcChip(c.metering.label.uppercase(), c.metering != com.filmcraft.camera.controls.Metering.MULTI, vm::cycleMetering, enabled = !manual)
-            FcChip("AE-L", c.aeLock, { vm.updateControls { it.copy(aeLock = !it.aeLock) } }, enabled = !manual && module?.aeLockAvailable == true)
-            FcChip("AWB-L", c.awbLock, { vm.updateControls { it.copy(awbLock = !it.awbLock) } }, enabled = module?.awbLockAvailable == true)
+        // Primary controls: exposure mode, HDR, and the quick-settings button. Nothing scrolls.
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            val night = ui.nightAvailable || ui.night
+            val modes = buildList { add("AUTO"); add("M"); if (night) add("NIGHT") }
+            val selected = when { ui.night -> 2; manual -> 1; else -> 0 }
+            FcSegmented(
+                modes, selected,
+                onSelect = { i ->
+                    when (i) {
+                        0 -> { if (ui.night) vm.toggleNight(); vm.setExposureMode(ExposureMode.AUTO) }
+                        1 -> { if (ui.night) vm.toggleNight(); vm.setExposureMode(ExposureMode.MANUAL) }
+                        else -> vm.toggleNight()
+                    }
+                },
+                enabled = buildList { add(true); add(module?.supportsManualSensor == true); if (night) add(true) },
+            )
+            Spacer(Modifier.width(8.dp))
+            val hdr = ui.settings.hdrMode
             FcChip(
-                "HDR ${ui.settings.hdrMode}", ui.settings.hdrMode != "OFF",
+                when (hdr) { "AUTO" -> "HDR A"; "ON" -> "HDR ON"; else -> "HDR" }, hdr != "OFF",
                 { vm.updateSettings { it.copy(hdrMode = when (it.hdrMode) { "OFF" -> "AUTO"; "AUTO" -> "ON"; else -> "OFF" }) } },
                 enabled = ui.rawDevelopmentAvailable && c.flash == FlashMode.OFF && !ui.night,
             )
-            FcChip("RAW", ui.settings.rawEnabled && ui.rawAvailable, { vm.updateSettings { it.copy(rawEnabled = !it.rawEnabled) } }, enabled = ui.rawAvailable)
+            Spacer(Modifier.weight(1f))
+            val changed = c.flash != FlashMode.OFF || c.aeLock || c.awbLock || c.metering != com.filmcraft.camera.controls.Metering.MULTI ||
+                (ui.settings.rawEnabled && ui.rawAvailable)
+            MoreButton(open = quickOpen, badge = changed, onClick = onQuick)
         }
         if (ui.lenses.size > 1) {
             LensSelector(ui.lenses.map { it.label }, ui.lenses.indexOfFirst { it.key == ui.activeLens?.key }, vm::selectLens,
-                Modifier.align(Alignment.CenterHorizontally).padding(vertical = 6.dp))
+                Modifier.align(Alignment.CenterHorizontally).padding(bottom = 10.dp))
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 28.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(52.dp).border(1.dp, FcColors.Line, RoundedCornerShape(8.dp)).clickable(onClick = onGallery),
-                contentAlignment = Alignment.Center,
-            ) { Text(if (ui.lastPhotoUri != null) "VIEW" else "PHOTOS", style = FcType.Label) }
+            LastPhotoButton(ui.lastThumb, ui.lastPhotoUri != null, onGallery)
             Spacer(Modifier.weight(1f))
             ShutterButton(
                 enabled = ui.session is SessionState.Active && ui.lookReady && !ui.capturing,
                 busy = ui.capturing, onClick = vm::capture, onPress = vm::shutterPressed,
             )
             Spacer(Modifier.weight(1f))
-            Box(
-                Modifier.size(52.dp).border(1.dp, FcColors.Line, CircleShape).clickable(enabled = ui.hasFront, onClick = vm::switchFacing),
-                contentAlignment = Alignment.Center,
-            ) { Text(if (ui.hasFront) "⇄" else "", style = FcType.Readout) }
+            FlipButton(enabled = ui.hasFront, onClick = vm::switchFacing)
+        }
+    }
+}
+
+/** Quick settings: the less frequent shooting controls as tiles. */
+@Composable
+private fun QuickPanel(vm: CameraViewModel, ui: CameraUiState) {
+    val c = ui.controls
+    val m = ui.module
+    val manual = c.exposureMode == ExposureMode.MANUAL
+    Column(
+        Modifier.fillMaxWidth().padding(10.dp)
+            .background(FcColors.Ink.copy(alpha = 0.94f), RoundedCornerShape(26.dp))
+            .border(1.dp, FcColors.Line, RoundedCornerShape(26.dp))
+            .padding(14.dp),
+    ) {
+        Text("QUICK SETTINGS", style = FcType.Mono.copy(color = FcColors.Muted), modifier = Modifier.padding(start = 4.dp, bottom = 12.dp))
+        val tiles: List<@Composable (Modifier) -> Unit> = listOf(
+            { mod -> FcTile("Flash", c.flash.label, c.flash != FlashMode.OFF, vm::cycleFlash, mod, enabled = m?.flashAvailable == true && !ui.night) },
+            { mod -> FcTile("Metering", c.metering.label, c.metering != com.filmcraft.camera.controls.Metering.MULTI, vm::cycleMetering, mod, enabled = !manual) },
+            { mod -> FcTile("AE lock", if (c.aeLock) "On" else "Off", c.aeLock, { vm.updateControls { it.copy(aeLock = !it.aeLock) } }, mod, enabled = !manual && m?.aeLockAvailable == true) },
+            { mod -> FcTile("AWB lock", if (c.awbLock) "On" else "Off", c.awbLock, { vm.updateControls { it.copy(awbLock = !it.awbLock) } }, mod, enabled = m?.awbLockAvailable == true) },
+            { mod -> FcTile("RAW", if (ui.settings.rawEnabled && ui.rawAvailable) "DNG" else "Off", ui.settings.rawEnabled && ui.rawAvailable, { vm.updateSettings { it.copy(rawEnabled = !it.rawEnabled) } }, mod, enabled = ui.rawAvailable) },
+            { mod ->
+                val g = ui.settings.grid
+                FcTile("Grid", g.name.lowercase().replaceFirstChar { it.uppercase() }, g != com.filmcraft.storage.GridMode.OFF,
+                    { vm.updateSettings { s -> s.copy(grid = com.filmcraft.storage.GridMode.entries[(s.grid.ordinal + 1) % com.filmcraft.storage.GridMode.entries.size]) } }, mod)
+            },
+        )
+        tiles.chunked(3).forEachIndexed { r, row ->
+            if (r > 0) Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { it(Modifier.weight(1f)) } }
+        }
+    }
+}
+
+/** Round "more" button: three dots; filled when the panel is open; amber dot when something is set. */
+@Composable
+private fun MoreButton(open: Boolean, badge: Boolean, onClick: () -> Unit) {
+    Box(Modifier.size(40.dp).semantics { contentDescription = if (open) "Close quick settings" else "Quick settings" }) {
+        Box(
+            Modifier.fillMaxSize().clip(CircleShape).background(if (open) FcColors.Paper else Color.Transparent)
+                .border(1.dp, if (open) FcColors.Paper else FcColors.Line, CircleShape).clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.size(18.dp, 4.dp)) {
+                val col = if (open) FcColors.Ink else FcColors.Paper
+                for (i in 0..2) drawCircle(col, 1.6.dp.toPx(), Offset(size.width * (0.1f + 0.4f * i), size.height / 2))
+            }
+        }
+        if (badge && !open) Box(Modifier.align(Alignment.TopEnd).size(7.dp).clip(CircleShape).background(FcColors.Amber))
+    }
+}
+
+/** Last photo thumbnail; opens the photo in FilmCraft. */
+@Composable
+private fun LastPhotoButton(thumb: android.graphics.Bitmap?, hasPhoto: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        Modifier.size(52.dp).clip(shape).border(1.dp, FcColors.Line, shape).clickable(onClick = onClick)
+            .semantics { contentDescription = if (hasPhoto) "Open last photo" else "Open photos" },
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.animation.Crossfade(thumb, animationSpec = androidx.compose.animation.core.tween(350), label = "thumb") { t ->
+            if (t != null) {
+                val img = remember(t) { t.asImageBitmap() }
+                Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(FcColors.Faint))
+            }
+        }
+    }
+}
+
+/** Front/back camera switch: two half-circle arrows. */
+@Composable
+private fun FlipButton(enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.size(52.dp).clip(CircleShape).border(1.dp, FcColors.Line, CircleShape).clickable(enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = "Switch between front and back camera" },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (enabled) Canvas(Modifier.size(22.dp)) {
+            val sw = 1.5.dp.toPx()
+            val r = size.minDimension / 2 - sw
+            val c = Offset(size.width / 2, size.height / 2)
+            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            drawArc(FcColors.Paper, 200f, 120f, false, Offset(c.x - r, c.y - r), androidx.compose.ui.geometry.Size(2 * r, 2 * r), style = stroke)
+            drawArc(FcColors.Paper, 20f, 120f, false, Offset(c.x - r, c.y - r), androidx.compose.ui.geometry.Size(2 * r, 2 * r), style = stroke)
+            fun head(deg: Double, dir: Float) {
+                val a = Math.toRadians(deg)
+                val p = Offset(c.x + (kotlin.math.cos(a) * r).toFloat(), c.y + (kotlin.math.sin(a) * r).toFloat())
+                val t = Offset((-kotlin.math.sin(a)).toFloat() * dir, kotlin.math.cos(a).toFloat() * dir)
+                val n = Offset(kotlin.math.cos(a).toFloat(), kotlin.math.sin(a).toFloat())
+                val l = 4.dp.toPx()
+                drawLine(FcColors.Paper, p, Offset(p.x - t.x * l + n.x * l * 0.7f, p.y - t.y * l + n.y * l * 0.7f), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+                drawLine(FcColors.Paper, p, Offset(p.x - t.x * l - n.x * l * 0.7f, p.y - t.y * l - n.y * l * 0.7f), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+            head(320.0, 1f); head(140.0, 1f)
         }
     }
 }

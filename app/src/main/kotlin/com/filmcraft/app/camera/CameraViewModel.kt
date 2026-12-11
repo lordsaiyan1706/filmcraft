@@ -132,6 +132,7 @@ class CameraViewModel @Inject constructor(
     private val lutCache: LutCache,
     private val sources: SourceStore,
     private val shutterFeedback: ShutterFeedback,
+    private val gallery: com.filmcraft.app.gallery.GalleryRepository,
 ) : ViewModel() {
 
     private val _shutterEvents = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 4)
@@ -182,6 +183,12 @@ class CameraViewModel @Inject constructor(
         }
         viewModelScope.launch { rawGpu = runCatching { still.supportsRaw() }.getOrDefault(false); _ui.update { it.copy(rawDevelopmentAvailable = rawGpu) } }
         viewModelScope.launch(Dispatchers.Default) { shutterFeedback.prepare() }
+        // Last photo for the gallery button (from earlier sessions too).
+        viewModelScope.launch {
+            val newest = runCatching { gallery.items().firstOrNull() }.getOrNull() ?: return@launch
+            val thumb = gallery.thumbnail(newest.key, THUMB_PX)
+            if (_ui.value.lastPhotoUri == null) _ui.update { it.copy(lastPhotoUri = newest.key, lastThumb = thumb) }
+        }
         viewModelScope.launch { session.extensionProgress.collect { p -> _ui.update { it.copy(nightProgress = p) } } }
         viewModelScope.launch { loadLenses() }
         viewModelScope.launch { samplePerformance() }
@@ -970,6 +977,8 @@ class CameraViewModel @Inject constructor(
         val dngUri = shot.dng?.let { exporter.saveDng(it, base, m.wallTimeMs) }
         val saveMs = SystemClock.elapsedRealtime() - saveStart
         val w = out.processed.width; val h = out.processed.height
+        val thumbScale = THUMB_PX.toFloat() / maxOf(w, h)
+        val thumb = runCatching { android.graphics.Bitmap.createScaledBitmap(out.processed, (w * thumbScale).toInt().coerceAtLeast(1), (h * thumbScale).toInt().coerceAtLeast(1), true) }.getOrNull()
         out.processed.recycle(); out.original?.recycle(); ispOut?.processed?.recycle(); ispOut?.original?.recycle()
         perf.onCapture(
             CaptureTiming(
@@ -999,7 +1008,7 @@ class CameraViewModel @Inject constructor(
         )
         val avg = (settings.avgJpegBytes * 0.8 + saved.bytes * 0.2).toLong()
         settingsRepo.update { it.copy(avgJpegBytes = avg) }
-        _ui.update { it.copy(lastPhotoUri = saved.uri) }
+        _ui.update { it.copy(lastPhotoUri = saved.uri, lastThumb = thumb ?: it.lastThumb) }
         notify(
             when {
                 burst != null -> "Saved"
@@ -1089,6 +1098,7 @@ class CameraViewModel @Inject constructor(
         private const val PREVIEW_LUT_SIZE = 33
         private const val RAW_MATCH_STRIDE = 16
         private const val SOURCE_QUALITY = 95
+        private const val THUMB_PX = 192
         private const val FULL_BAKE_IDLE_MS = 300L
         private const val INTERACTIVE_DEBOUNCE_MS = 24L
 

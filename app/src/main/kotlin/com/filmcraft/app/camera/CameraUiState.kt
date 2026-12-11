@@ -31,6 +31,8 @@ data class CameraUiState(
     val settings: AppSettings = AppSettings(),
     val remainingShots: Long = 0,
     val lastPhotoUri: Uri? = null,
+    /** Small thumbnail of the last photo (for the gallery button). */
+    val lastThumb: android.graphics.Bitmap? = null,
     val capturing: Boolean = false,
     val processing: Int = 0,
     val message: String? = null,

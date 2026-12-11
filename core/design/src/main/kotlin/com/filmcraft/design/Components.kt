@@ -38,6 +38,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -74,48 +78,130 @@ fun ShutterButton(
     }
 }
 
-/** Text chip used for modes and toggles. Active state uses the amber accent. */
+/**
+ * Pill chip for modes and toggles: hairline outline when off, filled paper with ink text when on
+ * (no colour needed to read the state). Monospaced caps, like the rest of the instrument labels.
+ */
 @Composable
 fun FcChip(text: String, active: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val shape = RoundedCornerShape(50)
     Box(
         modifier
-            .clip(RoundedCornerShape(6.dp))
-            .border(1.dp, if (active) FcColors.Amber else FcColors.Line, RoundedCornerShape(6.dp))
-            .background(if (active) FcColors.Amber.copy(alpha = 0.12f) else FcColors.Body)
+            .clip(shape)
+            .border(1.dp, if (active && enabled) FcColors.Paper else FcColors.Line, shape)
+            .background(if (active && enabled) FcColors.Paper else Color.Transparent)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .semantics { stateDescription = if (active) "On" else "Off" }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text.uppercase(),
-            style = FcType.Label.copy(color = when { !enabled -> FcColors.Faint; active -> FcColors.Amber; else -> FcColors.Paper }),
+            style = FcType.Mono.copy(color = when { !enabled -> FcColors.Faint; active -> FcColors.Ink; else -> FcColors.Paper }),
         )
     }
 }
 
+/** Two-option segmented pill (e.g. AUTO | MANUAL). */
+@Composable
+fun FcSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, enabled: List<Boolean> = options.map { true }) {
+    val shape = RoundedCornerShape(50)
+    Row(modifier.clip(shape).border(1.dp, FcColors.Line, shape).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        options.forEachIndexed { i, o ->
+            val on = i == selected
+            Box(
+                Modifier.clip(shape).background(if (on) FcColors.Paper else Color.Transparent)
+                    .clickable(enabled = enabled[i] && !on, role = Role.Button) { onSelect(i) }
+                    .semantics { stateDescription = if (on) "Selected" else "Not selected" }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(o.uppercase(), style = FcType.Mono.copy(color = when { on -> FcColors.Ink; !enabled[i] -> FcColors.Faint; else -> FcColors.Paper }))
+            }
+        }
+    }
+}
+
 /**
- * Lens selector: a row of round buttons labelled with relative zoom, the active one engraved in
- * amber. Only lenses that were actually discovered are shown.
+ * Quick-settings tile: label over value; filled when active. A small accent dot marks "on" for
+ * readers who look at the corner rather than the fill.
+ */
+@Composable
+fun FcTile(label: String, value: String, active: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val shape = RoundedCornerShape(18.dp)
+    val fg = when { !enabled -> FcColors.Faint; active -> FcColors.Ink; else -> FcColors.Paper }
+    Box(
+        modifier
+            .clip(shape)
+            .border(1.dp, if (active && enabled) FcColors.Paper else FcColors.Line, shape)
+            .background(if (active && enabled) FcColors.Paper else FcColors.Body)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { stateDescription = value }
+            .padding(14.dp),
+    ) {
+        Column {
+            Text(label.uppercase(), style = FcType.Mono.copy(color = if (active && enabled) FcColors.Ink.copy(alpha = 0.6f) else FcColors.Muted, fontSize = FcType.Mono.fontSize * 0.9f))
+            Spacer(Modifier.height(10.dp))
+            Text(value, style = FcType.Body.copy(color = fg))
+        }
+        if (active && enabled) Box(Modifier.align(Alignment.TopEnd).size(6.dp).clip(CircleShape).background(FcColors.Amber))
+    }
+}
+
+/** Pill switch: hairline track with a dot; filled paper with an ink dot when on. */
+@Composable
+fun FcSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val x by animateFloatAsState(if (checked) 1f else 0f, androidx.compose.animation.core.tween(180), label = "switch")
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier
+            .size(width = 46.dp, height = 26.dp)
+            .clip(shape)
+            .border(1.dp, if (checked && enabled) FcColors.Paper else FcColors.Line, shape)
+            .background(if (checked && enabled) FcColors.Paper else Color.Transparent)
+            .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
+            .semantics { stateDescription = if (checked) "On" else "Off" }
+            .padding(4.dp),
+    ) {
+        Box(
+            Modifier.offset(x = 20.dp * x).size(18.dp).clip(CircleShape)
+                .background(when { !enabled -> FcColors.Faint; checked -> FcColors.Ink; else -> FcColors.Muted }),
+        )
+    }
+}
+
+/** Section header: hairline rule, then a small monospaced caption. */
+@Composable
+fun FcSectionHeader(title: String, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().padding(top = 28.dp, bottom = 10.dp)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(FcColors.Line))
+        Spacer(Modifier.height(12.dp))
+        Text(title.uppercase(), style = FcType.Mono.copy(color = FcColors.Muted))
+    }
+}
+
+/**
+ * Lens selector: round buttons labelled with relative zoom; the active one is filled paper.
+ * Only lenses that were actually discovered are shown.
  */
 @Composable
 fun LensSelector(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     Row(
-        modifier.clip(RoundedCornerShape(24.dp)).background(FcColors.Body).padding(4.dp),
+        modifier.clip(RoundedCornerShape(50)).border(1.dp, FcColors.Line, RoundedCornerShape(50)).padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         labels.forEachIndexed { i, l ->
             val active = i == selected
             Box(
                 Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
-                    .background(if (active) FcColors.Panel else FcColors.Body)
-                    .border(1.dp, if (active) FcColors.Amber else FcColors.Body, CircleShape)
+                    .background(if (active) FcColors.Paper else Color.Transparent)
                     .clickable(role = Role.Button) { onSelect(i) }
-                    .semantics { contentDescription = "Lens ${l}x" },
+                    .semantics { contentDescription = "Lens ${l}x"; stateDescription = if (active) "Selected" else "" },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(if (active) "$l×" else l, style = FcType.ReadoutSmall.copy(color = if (active) FcColors.Amber else FcColors.Paper))
+                Text(if (active) "$l×" else l, style = FcType.Mono.copy(color = if (active) FcColors.Ink else FcColors.Paper))
             }
         }
     }
@@ -188,7 +274,8 @@ fun Readout(label: String, value: String, modifier: Modifier = Modifier, highlig
         modifier.then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier).padding(horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(label.uppercase(), style = FcType.Label.copy(fontSize = FcType.Label.fontSize * 0.82f))
-        Text(value, style = FcType.ReadoutSmall.copy(color = if (highlight) FcColors.Amber else FcColors.Paper), maxLines = 1)
+        Text(label.uppercase(), style = FcType.Mono.copy(color = FcColors.Muted, fontSize = FcType.Mono.fontSize * 0.85f))
+        Spacer(Modifier.height(2.dp))
+        Text(value, style = FcType.Readout.copy(color = if (highlight) FcColors.Amber else FcColors.Paper), maxLines = 1)
     }
 }

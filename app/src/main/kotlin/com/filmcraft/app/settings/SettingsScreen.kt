@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,6 +25,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.filmcraft.app.camera.CameraViewModel
 import com.filmcraft.design.FcChip
 import com.filmcraft.design.FcColors
+import com.filmcraft.design.FcSectionHeader
+import com.filmcraft.design.FcSwitch
 import com.filmcraft.design.FcType
 import com.filmcraft.storage.GridMode
 
@@ -38,7 +38,7 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
     Column(Modifier.fillMaxSize().background(FcColors.Ink).safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("‹", style = FcType.Title, modifier = Modifier.clickable(onClick = onBack).padding(end = 16.dp))
-            Text("Settings", style = FcType.Title)
+            Text("SETTINGS", style = FcType.Mono.copy(fontSize = androidx.compose.ui.unit.TextUnit(13f, androidx.compose.ui.unit.TextUnitType.Sp), letterSpacing = androidx.compose.ui.unit.TextUnit(2f, androidx.compose.ui.unit.TextUnitType.Sp)))
         }
         Section("VIEWFINDER")
         Text("Grid", style = FcType.Body)
@@ -120,27 +120,35 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
                 "recipe later (oldest removed first). Used: ${used?.let { "%.0f MB".format(it / 1048576.0) } ?: "…"}",
             style = FcType.Caption,
         )
-        Text("CLEAR SOURCES", style = FcType.Label.copy(color = FcColors.Amber), modifier = Modifier.clickable { vm.clearSources(); refresh++ }.padding(vertical = 8.dp))
+        Link("Clear kept sources") { vm.clearSources(); refresh++ }
         Section("DIAGNOSTICS")
         Toggle("Performance overlay (measured)", s.perfOverlay) { v -> vm.updateSettings { it.copy(perfOverlay = v) } }
-        Text("Camera capability report", style = FcType.Body.copy(color = FcColors.Amber), modifier = Modifier.clickable(onClick = onAudit).padding(vertical = 12.dp))
-        Text("Validation self-test", style = FcType.Body.copy(color = FcColors.Amber), modifier = Modifier.clickable(onClick = onValidation).padding(vertical = 12.dp))
+        Link("Camera capability report", onAudit)
+        Link("Validation self-test", onValidation)
         Section("ABOUT")
-        Text("Show introduction again", style = FcType.Body.copy(color = FcColors.Amber), modifier = Modifier.clickable(onClick = onShowIntroduction).padding(vertical = 12.dp))
+        Link("Show introduction again", onShowIntroduction)
         Text("FilmCraft colour is an original engine. Film looks are inspired approximations and are not affiliated with any film or camera manufacturer.", style = FcType.Caption, modifier = Modifier.padding(top = 24.dp))
     }
 }
 
 @Composable
-private fun Section(title: String) = Text(title, style = FcType.Label, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
+private fun Section(title: String) = FcSectionHeader(title)
 
 @Composable
 private fun Toggle(label: String, value: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = FcType.Body.copy(color = if (enabled) FcColors.Paper else FcColors.Faint), modifier = Modifier.weight(1f))
-        Switch(
-            checked = value && enabled, onCheckedChange = onChange, enabled = enabled,
-            colors = SwitchDefaults.colors(checkedTrackColor = FcColors.Amber, checkedThumbColor = FcColors.Ink),
-        )
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!value) }.padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = FcType.Body.copy(color = if (enabled) FcColors.Paper else FcColors.Faint), modifier = Modifier.weight(1f).padding(end = 16.dp))
+        FcSwitch(checked = value && enabled, onCheckedChange = onChange, enabled = enabled)
+    }
+}
+
+@Composable
+private fun Link(label: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = FcType.Body, modifier = Modifier.weight(1f))
+        Text("→", style = FcType.Mono.copy(color = FcColors.Muted))
     }
 }
