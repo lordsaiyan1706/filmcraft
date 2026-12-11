@@ -15,15 +15,18 @@ class RecipeSectionsTest {
         val sections = RecipeSections.of(lib)
         assertEquals("Favourites", sections[0].first)
         assertEquals(listOf(fav.id), sections[0].second.map { it.id })
-        assertEquals("My recipes", sections[1].first)
-        assertEquals(listOf(mine.id), sections[1].second.map { it.id })
-        // Every built-in appears exactly once in the category sections.
+        // User recipes: the user's own first, then the samples.
+        assertEquals(RecipeSections.USER, sections[1].first)
+        assertEquals(listOf(mine.id) + BuiltInRecipes.SAMPLES.map { it.id }, sections[1].second.map { it.id })
+        // Every other built-in appears exactly once in the category sections.
         val builtInIds = sections.drop(2).flatMap { it.second }.map { it.id }
-        assertEquals(BuiltInRecipes.ALL.map { it.id }.sorted(), builtInIds.sorted())
+        assertEquals(BuiltInRecipes.ALL.filterNot { BuiltInRecipes.isSample(it.id) }.map { it.id }.sorted(), builtInIds.sorted())
     }
 
     @Test fun emptySectionsAreOmitted() {
         val sections = RecipeSections.of(BuiltInRecipes.ALL)
-        assertTrue(sections.none { it.first == "Favourites" || it.first == "My recipes" })
+        assertTrue(sections.none { it.first == "Favourites" })
+        // The samples alone still make a user-recipes section.
+        assertEquals(BuiltInRecipes.SAMPLES.map { it.id }, sections.first { it.first == RecipeSections.USER }.second.map { it.id })
     }
 }

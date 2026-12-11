@@ -94,6 +94,7 @@ fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary:
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var showRecipes by remember { mutableStateOf(false) }
     var quickOpen by remember { mutableStateOf(false) }
+    var sample by remember { mutableStateOf<Recipe?>(null) }
 
     DisposableEffect(lifecycle) {
         val obs = LifecycleEventObserver { _, e ->
@@ -149,9 +150,15 @@ fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary:
                 quickOpen = quickOpen, onQuick = { quickOpen = !quickOpen })
         }
     }
+    sample?.let { r ->
+        com.filmcraft.app.recipes.SampleRecipeDialog(r, onDismiss = { sample = null }, onEditCopy = { sample = null; vm.startEditing(r.id) })
+    }
     if (showRecipes) RecipeSheet(
         library = ui.library, active = ui.recipe,
-        onSelect = { vm.selectRecipe(it.id); showRecipes = false },
+        onSelect = {
+            vm.selectRecipe(it.id); showRecipes = false
+            if (com.filmcraft.recipe.BuiltInRecipes.isSample(it.id)) sample = it
+        },
         onEdit = { vm.startEditing(it.id); showRecipes = false },
         onNew = { vm.newRecipe(); showRecipes = false },
         onFavorite = { vm.toggleFavorite(it.id) },

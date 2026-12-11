@@ -45,6 +45,7 @@ import com.filmcraft.app.camera.CameraViewModel
 import com.filmcraft.design.FcColors
 import com.filmcraft.design.FcType
 import com.filmcraft.engine.film.FilmProfiles
+import com.filmcraft.recipe.BuiltInRecipes
 import com.filmcraft.recipe.Recipe
 import com.filmcraft.recipe.RecipeCategory
 import com.filmcraft.recipe.RecipeCodec
@@ -55,13 +56,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Groups the library for display: favourites, the user's recipes, then built-ins by category. */
+/**
+ * Groups the library for display: favourites, user recipes (the user's own, then the sample user
+ * recipes that ship with the app), then built-ins by category.
+ */
 object RecipeSections {
+    const val USER = "User recipes"
+
     fun of(library: List<Recipe>): List<Pair<String, List<Recipe>>> {
         val out = ArrayList<Pair<String, List<Recipe>>>()
         library.filter { it.favorite }.takeIf { it.isNotEmpty() }?.let { out += "Favourites" to it }
-        library.filter { it.source != RecipeSource.BUILT_IN }.takeIf { it.isNotEmpty() }?.let { out += "My recipes" to it }
-        val builtIns = library.filter { it.source == RecipeSource.BUILT_IN }.groupBy { it.category }
+        val mine = library.filter { it.source != RecipeSource.BUILT_IN }
+        val samples = library.filter { it.source == RecipeSource.BUILT_IN && BuiltInRecipes.isSample(it.id) }
+        (mine + samples).takeIf { it.isNotEmpty() }?.let { out += USER to it }
+        val builtIns = library.filter { it.source == RecipeSource.BUILT_IN && !BuiltInRecipes.isSample(it.id) }.groupBy { it.category }
         RecipeCategory.entries.forEach { c -> builtIns[c]?.let { out += c.label to it } }
         return out
     }
@@ -87,7 +95,8 @@ fun RecipeRow(
             Text(r.name, style = FcType.Body.copy(color = if (selected) FcColors.Amber else FcColors.Paper), maxLines = 1, overflow = TextOverflow.Ellipsis)
             val profile = FilmProfiles.byId(r.film.profileId)?.displayName ?: r.film.profileId
             Text(
-                "$profile · ${r.dynamicRange.label}" + (if (r.source == RecipeSource.IMPORTED) " · imported" else "") +
+                (if (BuiltInRecipes.isSample(r.id)) "Sample · " else "") +
+                    "$profile · ${r.dynamicRange.label}" + (if (r.source == RecipeSource.IMPORTED) " · imported" else "") +
                     (if (r.description.isNotBlank()) " — ${r.description}" else ""),
                 style = FcType.Caption, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
@@ -108,6 +117,7 @@ fun RecipeLibraryScreen(vm: CameraViewModel, onBack: () -> Unit, onEdit: (String
     var message by remember { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<Recipe?>(null) }
     var deleting by remember { mutableStateOf<Recipe?>(null) }
+    var sample by remember { mutableStateOf<Recipe?>(null) }
 
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -143,7 +153,8 @@ fun RecipeLibraryScreen(vm: CameraViewModel, onBack: () -> Unit, onEdit: (String
                 items(list, key = { "${title}_${it.id}" }) { r ->
                     var menu by remember { mutableStateOf(false) }
                     RecipeRow(
-                        r, selected = r.id == ui.recipe?.id, onClick = { vm.selectRecipe(r.id) }, onFavorite = { vm.toggleFavorite(r.id) },
+                        r, selected = r.id == ui.recipe?.id,
+                        onClick = { vm.selectRecipe(r.id); if (BuiltInRecipes.isSample(r.id)) sample = r }, onFavorite = { vm.toggleFavorite(r.id) },
                         onLongClick = { menu = true },
                         trailing = {
                             Box {
@@ -167,6 +178,7 @@ fun RecipeLibraryScreen(vm: CameraViewModel, onBack: () -> Unit, onEdit: (String
         }
     }
 
+    sample?.let { r -> SampleRecipeDialog(r, onDismiss = { sample = null }, onEditCopy = { sample = null; onEdit(r.id) }) }
     renaming?.let { r ->
         var name by remember(r.id) { mutableStateOf(r.name) }
         AlertDialog(

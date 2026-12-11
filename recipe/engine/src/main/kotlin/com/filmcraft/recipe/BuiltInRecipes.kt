@@ -93,12 +93,13 @@ object BuiltInRecipes {
     )
 
     /**
+     * Sample user recipes, shown with the user's own recipes as examples of what can be made.
      * Looks in the spirit of popular in-camera film recipes (bold chrome colour, warm motion-picture
      * stock, soft portrait negative, a very warm desert palette, night colour). Names and values are
      * Noira's own: each setting is translated to this engine's controls, so the results are
      * reinterpretations, not equivalents of any camera's output.
      */
-    private val community = listOf(
+    val SAMPLES: List<Recipe> = listOf(
         builtIn("high_noon", "High Noon", "Bold, dense colour with strong chrome and crisp detail for bright scenes.", RecipeCategory.LANDSCAPE, listOf("saturated", "bold"), "vivid") {
             copy(dynamicRange = DynamicRange.DR400, tone = ToneSettings(highlights = -1.0, shadows = -1.0),
                 color = ColorSettings(saturation = 2.0, colorChrome = 1.0),
@@ -137,7 +138,12 @@ object BuiltInRecipes {
         },
     )
 
-    val ALL: List<Recipe> = profileRecipes + curated + community
+    val ALL: List<Recipe> = profileRecipes + curated + SAMPLES
+
+    private val sampleIds = SAMPLES.map { it.id }.toSet()
+
+    /** A sample user recipe (shipped with the app, shown in the user-recipes section). */
+    fun isSample(id: String): Boolean = id in sampleIds
 
     fun byId(id: String): Recipe? = ALL.firstOrNull { it.id == id }
 }

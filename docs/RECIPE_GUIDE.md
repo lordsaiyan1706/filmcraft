@@ -17,7 +17,22 @@ A paged guide in the introduction's design (`app/…/guide/`), explaining what e
   show.
 * A unit test checks that every page's examples are valid recipes and visibly different from each other.
 
-## Built-in recipes inspired by community recipes
+## Sample user recipes
+
+The recipe library and the camera's recipe sheet have a **User recipes** section: the user's own
+recipes first, then six samples shipped with the app (`BuiltInRecipes.SAMPLES`), marked "Sample". They
+are not in the built-in categories. Choosing a sample opens **How it was made**
+(`SampleRecipeDialog`):
+* the bundled landscape photograph (`assets/onboarding/02.jpg`) rendered in the recipe (hold to see the
+  original);
+* the community recipe it started from;
+* one step per setting group, with the value read from the recipe itself (`SampleNotes`, so it cannot
+  disagree with the recipe) and the reason for it;
+* what the original uses that Noira has no equivalent for.
+
+Its buttons are "Edit a copy" (opens a copy in the editor) and "Shoot with it".
+
+## How the samples were made
 
 Six built-ins (High Noon, Daily Bright, Summer Reel, Daylight Neg, Desert Motel, Neon Hours) take their
 direction from film-simulation recipes published for recent X-Trans VI cameras on Fuji X Weekly. Names
