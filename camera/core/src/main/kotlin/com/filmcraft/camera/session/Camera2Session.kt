@@ -71,9 +71,9 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
     private var lastTriggerId = 0L
 
     // Still capture matching: images and results keyed by sensor timestamp.
-    private val pendingImages = ConcurrentHashMap<Long, Image>()
-    private val pendingRaw = ConcurrentHashMap<Long, Image>()
-    private val waiters = ConcurrentHashMap<Long, CompletableDeferred<Unit>>()
+    // One stash per stream: YUV and RAW frames of a shot share a timestamp.
+    private val pendingImages = FrameStash<Image>(keep = 2) { runCatching { it.close() } }
+    private val pendingRaw = FrameStash<Image>(keep = 1) { runCatching { it.close() } }
 
     // Frame-rate measurement.
     private var fpsWindowStart = 0L
@@ -171,8 +171,8 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
                 false
             }
             if (ok) {
-                yuvR?.setOnImageAvailableListener({ r -> r.acquireLatestImageSafe()?.let { stash(pendingImages, it) } }, handler)
-                rawR?.setOnImageAvailableListener({ r -> r.acquireLatestImageSafe()?.let { stash(pendingRaw, it) } }, handler)
+                yuvR?.setOnImageAvailableListener({ r -> r.acquireLatestImageSafe()?.let { pendingImages.put(it.timestamp, it) } }, handler)
+                rawR?.setOnImageAvailableListener({ r -> r.acquireLatestImageSafe()?.let { pendingRaw.put(it.timestamp, it) } }, handler)
                 yuvReader = yuvR; rawReader = rawR
                 if (label != "requested") notes += "Stream configuration fell back to: $label"
                 return ConfiguredStreams(s.previewSize, yuv, raw, notes)
@@ -292,8 +292,14 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
 
             val result = withTimeout(CAPTURE_TIMEOUT_MS) { resultDeferred.await() }
             val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: error("No timestamp")
-            val yuvImage = withTimeout(CAPTURE_TIMEOUT_MS) { awaitImage(pendingImages, ts) }
-            val rawImage = if (rawR != null) withTimeout(CAPTURE_TIMEOUT_MS) { awaitImage(pendingRaw, ts) } else null
+            val yuvImage = pendingImages.take(ts, CAPTURE_TIMEOUT_MS)
+            val rawImage = if (rawR != null) {
+                // A missing RAW frame must not lose the photo: save the JPEG and report no DNG.
+                try { pendingRaw.take(ts, CAPTURE_TIMEOUT_MS) } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException && t !is kotlinx.coroutines.TimeoutCancellationException) { yuvImage.close(); throw t }
+                    Log.e(TAG, "RAW frame for $ts not delivered", t); null
+                }
+            } else null
 
             val frame: YuvFrame
             var dng: ByteArray? = null
@@ -347,25 +353,6 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         }
     }
 
-    private fun stash(map: ConcurrentHashMap<Long, Image>, image: Image) {
-        val old = map.put(image.timestamp, image)
-        old?.close()
-        // Bound the buffer: release images nobody is waiting for.
-        if (map.size > 2) {
-            map.keys.sorted().dropLast(2).forEach { k -> if (waiters[k] == null) map.remove(k)?.close() }
-        }
-        waiters.remove(image.timestamp)?.complete(Unit)
-    }
-
-    private suspend fun awaitImage(map: ConcurrentHashMap<Long, Image>, ts: Long): Image {
-        map.remove(ts)?.let { return it }
-        val d = CompletableDeferred<Unit>()
-        waiters[ts] = d
-        map.remove(ts)?.let { waiters.remove(ts); return it }
-        d.await()
-        return map.remove(ts) ?: error("Image for $ts missing")
-    }
-
     private fun ImageReader.acquireLatestImageSafe(): Image? =
         try { acquireNextImage() } catch (t: IllegalStateException) { Log.w(TAG, "acquire failed: ${t.message}"); null }
 
@@ -392,9 +379,8 @@ class Camera2Session @Inject constructor(private val manager: CameraManager) {
         session = null; device = null; spec = null
         yuvReader?.close(); rawReader?.close()
         yuvReader = null; rawReader = null
-        pendingImages.values.forEach { runCatching { it.close() } }; pendingImages.clear()
-        pendingRaw.values.forEach { runCatching { it.close() } }; pendingRaw.clear()
-        waiters.values.forEach { it.cancel() }; waiters.clear()
+        pendingImages.clear()
+        pendingRaw.clear()
         lastTriggerId = 0
         fpsWindowStart = 0; fpsFrames = 0
         if (_state.value !is SessionState.Error) _state.value = SessionState.Closed
