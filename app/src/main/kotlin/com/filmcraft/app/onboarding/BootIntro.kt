@@ -65,7 +65,7 @@ import kotlin.math.roundToInt
 
 /**
  * First-launch title sequence: the app icon comes apart and is assembled into the rangefinder camera
- * it stands for, the wordmark appears, and it fades out over the first introduction page.
+ * it stands for, the wordmark appears, and the welcome screen takes over.
  *
  * Every part is its own layer (see [IntroLayers]): the icon's housing, trim, body and plate, and the
  * camera's top plate, chassis, bottom trim and lens. The lens mount, sensor, lens-ring highlights,
@@ -79,6 +79,8 @@ object IntroTimeline {
     const val K5 = 2300f; const val K6 = 3000f; const val K7 = 3800f; const val K8 = 4400f
     const val K9 = 5000f; const val END = 6000f
 
+    /** Welcome content is fully in from here; the sequence is then complete. */
+    const val WELCOME_IN = 5600f
 
     val Out: Easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)           // decelerate, cinematic
     val InOut: Easing = CubicBezierEasing(0.65f, 0f, 0.35f, 1f)
@@ -104,39 +106,46 @@ private val Muted = Color(0xFF8E8A83)
 private val Signal = Color(0xFFE3352B)
 
 /**
- * The sequence. It ends by fading out over the introduction's first page ([onDone] then removes it);
- * a tap jumps to that fade. [timeMs], when given, fixes the clock (previews and tests).
+ * The sequence and the welcome screen. [onGetStarted] continues to the introduction pages,
+ * [onSkip] goes straight to the camera; [onWelcomeShown] fires once the welcome screen is up (the
+ * caller persists that the sequence was seen). With [animate] false the welcome screen shows at once.
+ * [timeMs], when given, fixes the clock (previews and tests).
  */
 @Composable
-fun BootIntro(onDone: () -> Unit, timeMs: Float? = null) {
-    val clock = remember { Animatable(0f) }
-    val done by rememberUpdatedState(onDone)
+fun BootIntro(
+    onGetStarted: () -> Unit,
+    onSkip: () -> Unit,
+    onWelcomeShown: () -> Unit = {},
+    animate: Boolean = true,
+    timeMs: Float? = null,
+) {
+    val clock = remember { Animatable(if (animate) 0f else IntroTimeline.END) }
+    val shown by rememberUpdatedState(onWelcomeShown)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     LaunchedEffect(timeMs) {
         if (timeMs != null) return@LaunchedEffect
-        clock.animateTo(IntroTimeline.END, tween((IntroTimeline.END - clock.value).toInt(), easing = LinearEasing))
-        done()
+        if (clock.value < IntroTimeline.END) clock.animateTo(IntroTimeline.END, tween((IntroTimeline.END - clock.value).toInt(), easing = LinearEasing))
     }
     val t = timeMs ?: clock.value
-    val fade = 1f - IntroTimeline.p(t, IntroTimeline.K9, IntroTimeline.END, IntroTimeline.InOut)
+    LaunchedEffect(t >= IntroTimeline.K9) { if (t >= IntroTimeline.K9) shown() }
 
-    BoxWithConstraints(
-        Modifier.fillMaxSize().graphicsLayer { alpha = fade }.background(Stage)
-            .clickable(onClickLabel = "Skip animation") {
-                if (timeMs == null && clock.value < IntroTimeline.K9) scope.launch {
-                    clock.snapTo(IntroTimeline.K9)
-                    clock.animateTo(IntroTimeline.END, tween((IntroTimeline.END - IntroTimeline.K9).toInt(), easing = LinearEasing))
-                    done()
-                }
-            }
-            .semantics { contentDescription = "NOIRA introduction. Tap to skip." },
-    ) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Stage)) {
         val density = LocalDensity.current
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
         Spotlight(t)
         if (t < IntroTimeline.K8) Assembly(t, wPx, hPx)
         Brand(t)
+        if (t >= IntroTimeline.K9) Welcome(t, onGetStarted, onSkip)
+        // During the sequence a tap skips to the welcome screen.
+        if (t < IntroTimeline.K9 && timeMs == null) Box(
+            Modifier.fillMaxSize().clickable(onClickLabel = "Skip animation") {
+                scope.launch {
+                    clock.snapTo(IntroTimeline.K9)
+                    clock.animateTo(IntroTimeline.END, tween((IntroTimeline.END - IntroTimeline.K9).toInt(), easing = LinearEasing))
+                }
+            }.semantics { contentDescription = "NOIRA introduction. Tap to skip." },
+        )
     }
 }
 
@@ -318,8 +327,8 @@ private fun Lens(t: Float, gx: Float, gy: Float, gw: Float, gh: Float, camFade: 
 @Composable
 private fun Brand(t: Float) = with(IntroTimeline) {
     if (t < K8) return
-    val rise = 0f
-    val captionOut = 1f
+    val rise = p(t, K9, K9 + 700f, InOut)
+    val captionOut = 1f - p(t, K9, K9 + 300f)
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
         val travel = with(LocalDensity.current) { (maxHeight * 0.40f).toPx() }
         Column(
@@ -338,6 +347,9 @@ private fun Brand(t: Float) = with(IntroTimeline) {
                         modifier = Modifier.graphicsLayer { alpha = a; translationY = (1f - a) * 8.dp.toPx() },
                     )
                 }
+                // The red accent dot arrives with the welcome screen.
+                val d = p(t, K9 + 300f, K9 + 700f)
+                if (d > 0f) Box(Modifier.size(7.dp).graphicsLayer { alpha = d }.background(Signal, CircleShape))
             }
             Spacer(Modifier.height(18.dp))
             val c = p(t, K8 + 250f, K9 - 50f) * captionOut
@@ -347,6 +359,51 @@ private fun Brand(t: Float) = with(IntroTimeline) {
                 Spacer(Modifier.height(6.dp))
                 Text("FOR ANDROID", style = caption)
             }
+        }
+    }
+}
+
+/** Welcome: headline, supporting line, Get Started, Skip. */
+@Composable
+private fun Welcome(t: Float, onGetStarted: () -> Unit, onSkip: () -> Unit) = with(IntroTimeline) {
+    val a = p(t, K9 + 300f, WELCOME_IN + 200f)
+    val b = p(t, K9 + 500f, END)
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 32.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.weight(1f))
+        Column(Modifier.graphicsLayer { alpha = a; translationY = (1f - a) * 16.dp.toPx() }, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                "A film camera\nfor your phone.",
+                style = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Light, fontSize = 32.sp, lineHeight = 38.sp, color = OffWhite, textAlign = TextAlign.Center),
+                modifier = Modifier.semantics { heading() },
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "Film simulations, custom recipes,\nand a classic shooting experience.",
+                style = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 15.sp, lineHeight = 22.sp, color = Muted, textAlign = TextAlign.Center),
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        Column(Modifier.graphicsLayer { alpha = b; translationY = (1f - b) * 12.dp.toPx() }, horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(28.dp)).background(OffWhite)
+                    .clickable(enabled = b > 0.5f, onClick = onGetStarted).semantics { role = Role.Button },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Get Started", style = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Color(0xFF111111)))
+                    Spacer(Modifier.width(10.dp))
+                    Text("→", style = TextStyle(fontSize = 18.sp, color = Signal))
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Skip", style = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 15.sp, color = Muted),
+                modifier = Modifier.clickable(enabled = b > 0.5f, onClick = onSkip).padding(14.dp)
+                    .semantics { role = Role.Button; contentDescription = "Skip introduction and open the camera" },
+            )
         }
     }
 }

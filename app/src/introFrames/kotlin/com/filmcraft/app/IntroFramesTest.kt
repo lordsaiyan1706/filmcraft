@@ -32,7 +32,7 @@ class IntroFramesTest {
         assumeTrue(System.getProperty("introFrames").orEmpty().isNotEmpty())
         val out = File("build/intro-frames").apply { mkdirs() }
         var time by androidx.compose.runtime.mutableFloatStateOf(0f)
-        compose.setContent { BootIntro(onDone = {}, timeMs = time) }
+        compose.setContent { BootIntro(onGetStarted = {}, onSkip = {}, timeMs = time) }
         val times = (System.getProperty("introTimes")?.split(',')?.map { it.toFloat() })
             ?: (0..60).map { it * 100f }
         for (t in times) {
