@@ -105,19 +105,25 @@ fun OnboardingScreen(vm: OnboardingViewModel, onFinished: () -> Unit) {
     }
     BackHandler(enabled = pager.currentPage > 0) { go(pager.currentPage - 1) }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(tone.bg)) {
-        val compact = maxHeight < 720.dp
-        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            TopBar(tone, showSkip = position < PAGE_COUNT - 1.5f, onSkip = ::finish)
-            HorizontalPager(pager, Modifier.weight(1f), beyondViewportPageCount = 1) { page ->
-                val offset = position - page
-                Page(page, offset, pager, state, tone, compact)
+    // First-launch title sequence over the introduction; it fades out to reveal page 1.
+    val animate = bootIntroEnabled()
+    var introDone by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(!animate) }
+    Box(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(tone.bg)) {
+            val compact = maxHeight < 720.dp
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                TopBar(tone, showSkip = position < PAGE_COUNT - 1.5f, onSkip = ::finish)
+                HorizontalPager(pager, Modifier.weight(1f), beyondViewportPageCount = 1) { page ->
+                    val offset = position - page
+                    Page(page, offset, pager, state, tone, compact)
+                }
+                BottomBar(
+                    tone, position, page = pager.currentPage,
+                    onBack = { go(pager.currentPage - 1) }, onNext = { go(pager.currentPage + 1) }, onFinish = ::finish,
+                )
             }
-            BottomBar(
-                tone, position, page = pager.currentPage,
-                onBack = { go(pager.currentPage - 1) }, onNext = { go(pager.currentPage + 1) }, onFinish = ::finish,
-            )
         }
+        if (!introDone) BootIntro(onDone = { introDone = true })
     }
 }
 

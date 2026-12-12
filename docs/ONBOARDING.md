@@ -11,6 +11,21 @@ number and a headline per page — no supporting paragraphs or marketing caption
 | 04 Computational | More than a filter. | Draggable before/after: the unprocessed source vs. the same frame in Kerbside |
 | 05 Ready | Your perspective. Your camera. | An iris that opens; the page turns to the camera's ink and "Open Camera" fades into the viewfinder |
 
+## Title sequence (first launch)
+Before page 1, `BootIntro` plays a 6.6 s title sequence on black:
+1. the app icon fades in under a spotlight, and a light sweeps across it;
+2. it grows and dissolves into the rangefinder camera it stands for;
+3. the camera dims;
+4. "N O I R A" appears letter by letter, then "FILM CAMERA EXPERIENCE / FOR ANDROID";
+5. everything fades out to reveal page 1.
+
+Tap anywhere to skip to the fade. It is not shown when the system's animations are turned off
+(Accessibility › Remove animations).
+
+Assets in `res/drawable-nodpi/` come from the project owner's artwork, with feathered transparent edges
+so they sit on any background: `boot_icon.webp` is the app icon artwork, and `boot_camera.webp` is a
+frame of the owner's title video. The owner's original video file would allow a smoother sequence.
+
 ## Imagery
 No stock or invented imagery is used. The photograph comes from, in order:
 1. **Photographs bundled with the build** in `app/src/main/assets/onboarding/` (name order, up to five).
