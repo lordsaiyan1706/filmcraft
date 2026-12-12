@@ -107,7 +107,10 @@ fun OnboardingScreen(vm: OnboardingViewModel, onFinished: () -> Unit) {
 
     // First-launch title sequence over the introduction; it fades out to reveal page 1.
     val animate = bootIntroEnabled()
-    var introDone by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(!animate) }
+    val seen by vm.introSeen.collectAsStateWithLifecycle()
+    // Until settings load, show the stage's black (never a flash of page 1).
+    val loaded = seen ?: run { Box(Modifier.fillMaxSize().background(Color.Black)); return }
+    var introDone by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(loaded) }
     Box(Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize().background(tone.bg)) {
             val compact = maxHeight < 720.dp
@@ -123,7 +126,12 @@ fun OnboardingScreen(vm: OnboardingViewModel, onFinished: () -> Unit) {
                 )
             }
         }
-        if (!introDone) BootIntro(onDone = { introDone = true })
+        if (!introDone) BootIntro(
+            onGetStarted = { vm.markIntroSeen(); introDone = true },
+            onSkip = { finish() },
+            onWelcomeShown = vm::markIntroSeen,
+            animate = animate,
+        )
     }
 }
 

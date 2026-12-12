@@ -12,19 +12,44 @@ number and a headline per page — no supporting paragraphs or marketing caption
 | 05 Ready | Your perspective. Your camera. | An iris that opens; the page turns to the camera's ink and "Open Camera" fades into the viewfinder |
 
 ## Title sequence (first launch)
-Before page 1, `BootIntro` plays a 6.6 s title sequence on black:
-1. the app icon fades in under a spotlight, and a light sweeps across it;
-2. it grows and dissolves into the rangefinder camera it stands for;
-3. the camera dims;
-4. "N O I R A" appears letter by letter, then "FILM CAMERA EXPERIENCE / FOR ANDROID";
-5. everything fades out to reveal page 1.
+`BootIntro` plays once, before the introduction pages: the app icon comes apart and is assembled into
+the rangefinder camera, then the wordmark, then a welcome screen.
 
-Tap anywhere to skip to the fade. It is not shown when the system's animations are turned off
-(Accessibility › Remove animations).
+**Layers** (`res/drawable-nodpi/intro_*.webp`, positions in the generated `IntroLayers.kt`). They are
+cut from the owner's artwork by `art/intro/make_layers.py`:
+* icon: top housing with the dial, silver trim, leather body with the red window, NOIRA plate;
+* camera: top plate, chassis with the lens cut out, bottom trim, lens.
 
-Assets in `res/drawable-nodpi/` come from the project owner's artwork, with feathered transparent edges
-so they sit on any background: `boot_icon.webp` is the app icon artwork, and `boot_camera.webp` is a
-frame of the owner's title video. The owner's original video file would allow a smoother sequence.
+Drawn in code: the lens mount (bayonet with lugs) and sensor revealed in the empty mount, lens-ring
+highlights that turn with the lens, the glass reflection, the red indicator glow, the studio light and
+contact shadows.
+
+**Timeline** (`IntroTimeline`). One clock drives every property as a function of time: eased curves,
+and a small overshoot only where parts lock together.
+
+| Keyframe | ms | What moves |
+|---|---|---|
+| 01 | 0–500 | icon scales 0.75 → 1 under the light; red indicator glows |
+| 02 | 500–1000 | housing (with dial) lifts, plate drops, shadows open between them |
+| 03 | 1000–1600 | exploded along the vertical axis; the trim separates |
+| 04 | 1600–2300 | chassis with open mount and sensor appears; top plate lowers in, trim rises in; icon parts dissolve into them |
+| 05 | 2300–3000 | lens comes from in front, turns 110° onto the bayonet, locks; reflection crosses the glass |
+| 06 | 3000–3800 | settle (2.5 % → 1), red indicator lights, hold |
+| 07 | 3800–4400 | camera scales to 0.86 and fades into black |
+| 08 | 4400–5000 | N O I R A letter by letter, "FILM CAMERA EXPERIENCE / FOR ANDROID" |
+| 09 | 5000–6000 | wordmark rises to a header (red dot); welcome headline, line, Get Started →, Skip |
+
+**Flow.**
+* **Get Started** opens the introduction pages.
+* **Skip** completes onboarding and opens the camera.
+* A tap during the animation jumps to the welcome screen.
+* Reaching the welcome screen persists `AppSettings.introSeen`, so the sequence does not replay.
+* "Show introduction again" (Settings) resets it.
+* With system animations off, the welcome screen shows at once.
+
+**Checking frames without a device:** `./gradlew :app:testDebugUnitTest -PintroFrames --tests '*IntroFramesTest*'`
+renders the real composable at 100 ms steps with Robolectric (native graphics) into
+`app/build/intro-frames/`.
 
 ## Imagery
 No stock or invented imagery is used. The photograph comes from, in order:

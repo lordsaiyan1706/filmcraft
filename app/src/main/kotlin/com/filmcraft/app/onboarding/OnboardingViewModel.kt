@@ -13,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -97,7 +99,14 @@ class OnboardingViewModel @Inject constructor(
     private suspend fun render(src: Bitmap, r: Recipe, drStops: Int): Bitmap = looks.render(src, r, drStops)
 
     /** Persists completion (skip or finish); the app then opens the camera on every launch. */
-    suspend fun complete() = settings.update { it.copy(onboardingDone = true) }
+    suspend fun complete() = settings.update { it.copy(onboardingDone = true, introSeen = true) }
+
+    /** Whether the title sequence was already seen (null until settings load). */
+    val introSeen: kotlinx.coroutines.flow.StateFlow<Boolean?> = settings.settings.map { it.introSeen }
+        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, null)
+
+    /** The title sequence is not replayed once its welcome screen has been reached. */
+    fun markIntroSeen() { viewModelScope.launch { settings.update { if (it.introSeen) it else it.copy(introSeen = true) } } }
 
     companion object {
         private const val TAG = "Onboarding"

@@ -33,6 +33,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            // ./gradlew :app:testDebugUnitTest -PintroFrames --tests '*IntroFramesTest*' renders the intro.
+            all { it.systemProperty("introFrames", if (project.hasProperty("introFrames")) "1" else "") }
+        }
+    }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -69,6 +76,11 @@ dependencies {
     implementation(libs.play.services.code.scanner)
 
     testImplementation(libs.junit)
+    // Renders Compose on the JVM (intro frames, see IntroFramesTest); test-only, not in the app.
+    testImplementation(libs.robolectric)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
 }

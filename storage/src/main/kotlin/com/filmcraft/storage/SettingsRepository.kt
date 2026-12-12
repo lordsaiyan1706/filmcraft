@@ -19,6 +19,8 @@ enum class GridMode { OFF, THIRDS, GOLDEN, CROSSHAIR }
 data class AppSettings(
     /** First-launch introduction completed (or skipped). */
     val onboardingDone: Boolean = false,
+    /** The first-launch title sequence has been seen (reached the welcome screen, or skipped). */
+    val introSeen: Boolean = false,
     /** The recipe guide was opened or its prompt dismissed; the camera stops suggesting it. */
     val recipeGuideSeen: Boolean = false,
     val activeRecipeId: String = "builtin.standard",
@@ -63,6 +65,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
     private object K {
         val recipe = stringPreferencesKey("active_recipe")
         val onboarding = booleanPreferencesKey("onboarding_done")
+        val introSeen = booleanPreferencesKey("intro_seen")
         val recipeGuide = booleanPreferencesKey("recipe_guide_seen")
         val grid = stringPreferencesKey("grid")
         val aspect = stringPreferencesKey("aspect_ratio")
@@ -92,6 +95,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
         val d = AppSettings()
         AppSettings(
             onboardingDone = p[K.onboarding] ?: d.onboardingDone,
+            introSeen = p[K.introSeen] ?: d.introSeen,
             recipeGuideSeen = p[K.recipeGuide] ?: d.recipeGuideSeen,
             activeRecipeId = p[K.recipe] ?: d.activeRecipeId,
             grid = p[K.grid]?.let { runCatching { GridMode.valueOf(it) }.getOrNull() } ?: d.grid,
@@ -123,6 +127,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
         context.dataStore.edit { p ->
             val cur = AppSettings(
                 onboardingDone = p[K.onboarding] ?: false,
+                introSeen = p[K.introSeen] ?: false,
                 recipeGuideSeen = p[K.recipeGuide] ?: false,
                 activeRecipeId = p[K.recipe] ?: AppSettings().activeRecipeId,
                 grid = p[K.grid]?.let { runCatching { GridMode.valueOf(it) }.getOrNull() } ?: AppSettings().grid,
@@ -139,6 +144,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
             val n = transform(cur)
             p[K.recipe] = n.activeRecipeId
             p[K.onboarding] = n.onboardingDone
+            p[K.introSeen] = n.introSeen
             p[K.recipeGuide] = n.recipeGuideSeen
             p[K.grid] = n.grid.name
             p[K.aspect] = n.aspectRatio

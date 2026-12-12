@@ -180,7 +180,7 @@ private fun App(recipeLink: String?, onLinkHandled: () -> Unit) {
                 cameraVm, onBack = { nav.popBackStack() }, onAudit = { nav.navigate("audit") }, onValidation = { nav.navigate("validation") },
                 onRecipeGuide = { nav.navigate("recipeguide") },
                 onShowIntroduction = {
-                    cameraVm.updateSettings { it.copy(onboardingDone = false) }
+                    cameraVm.updateSettings { it.copy(onboardingDone = false, introSeen = false) }
                     nav.navigate("onboarding") { popUpTo("camera") { inclusive = true } }
                 },
             )
