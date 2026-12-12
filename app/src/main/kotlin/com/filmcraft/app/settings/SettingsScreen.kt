@@ -123,6 +123,17 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
                 "where a camera sound is required by law (then the system shutter sound always plays).",
             style = FcType.Caption,
         )
+        Text("Volume buttons", style = FcType.Body, modifier = Modifier.padding(top = 8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            listOf("SHUTTER" to "SHUTTER", "VOLUME" to "VOLUME").forEach { (v, l) ->
+                FcChip(l, s.volumeKeys == v, { vm.updateSettings { it.copy(volumeKeys = v) } })
+            }
+        }
+        Text(
+            "Shutter: either volume button takes a photo while the camera is open (in the recipe editor, a test shot). " +
+                "Holding the button takes one photo. Volume: the buttons change the volume as usual.",
+            style = FcType.Caption,
+        )
         Toggle("Haptic feedback", s.shutterHaptics) { v -> vm.updateSettings { it.copy(shutterHaptics = v) } }
         Toggle("Shutter animation", s.shutterAnimation) { v -> vm.updateSettings { it.copy(shutterAnimation = v) } }
         Section("GALLERY")

@@ -33,6 +33,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.filmcraft.app.audit.AuditScreen
 import com.filmcraft.app.camera.CameraScreen
+import androidx.activity.viewModels
 import com.filmcraft.app.camera.CameraViewModel
 import com.filmcraft.app.settings.SettingsScreen
 import com.filmcraft.app.gallery.GalleryScreen
@@ -80,6 +81,32 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         takeLink(intent)
+    }
+
+    /** The same camera ViewModel the screens use (activity-scoped). */
+    private val cameraVm: CameraViewModel by viewModels()
+
+    /**
+     * Volume buttons are the shutter while the camera is showing (the default, as in camera apps;
+     * Settings can return them to volume). The camera key, where a phone has one, always is.
+     * One press = one photo: key repeats while held are ignored, and the key-up is swallowed too
+     * so the volume does not change.
+     */
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (isShutterKey(keyCode)) {
+            if (event.repeatCount == 0) cameraVm.hardwareShutter()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean =
+        if (isShutterKey(keyCode)) true else super.onKeyUp(keyCode, event)
+
+    private fun isShutterKey(keyCode: Int): Boolean = when (keyCode) {
+        android.view.KeyEvent.KEYCODE_VOLUME_UP, android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> cameraVm.volumeKeysAreShutter()
+        android.view.KeyEvent.KEYCODE_CAMERA -> cameraVm.cameraOnScreen
+        else -> false
     }
 
     private fun takeLink(intent: android.content.Intent?) {

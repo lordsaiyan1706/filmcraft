@@ -1137,6 +1137,24 @@ class CameraViewModel @Inject constructor(
     /** Finger down on the shutter. */
     fun shutterPressed() = shutterFeedback.pressed(_ui.value.settings.shutterHaptics)
 
+    /** The camera screen is showing (hardware keys act as the shutter only then). */
+    @Volatile var cameraOnScreen = false
+
+    /** Whether a volume key press should be taken as the shutter right now. */
+    fun volumeKeysAreShutter(): Boolean = cameraOnScreen && _ui.value.settings.volumeKeys == "SHUTTER"
+
+    /**
+     * Hardware shutter (volume or camera key): takes a photo, or a test shot while a recipe is
+     * being edited. Ignored while the camera is not ready, like the on-screen shutter.
+     */
+    fun hardwareShutter() {
+        val st = _ui.value
+        if (st.editing != null) { takeTestShot(); return }
+        if (st.session !is SessionState.Active || !st.lookReady || st.capturing) return
+        shutterPressed()
+        capture()
+    }
+
     suspend fun sourceUsageBytes(): Long = withContext(Dispatchers.IO) { sources.usedBytes() }
     fun clearSources() = viewModelScope.launch(Dispatchers.IO) { sources.clear() }
 

@@ -110,6 +110,10 @@ fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit, onOpenLibrary:
         onDispose { lifecycle.removeObserver(obs) }
     }
     DisposableEffect(Unit) {
+        vm.cameraOnScreen = true
+        onDispose { vm.cameraOnScreen = false }
+    }
+    DisposableEffect(Unit) {
         val l = object : OrientationEventListener(context) {
             override fun onOrientationChanged(o: Int) { if (o != ORIENTATION_UNKNOWN) vm.onDeviceOrientation(o) }
         }
