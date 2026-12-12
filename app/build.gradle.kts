@@ -33,6 +33,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    if (project.hasProperty("introFrames")) {
+        sourceSets.getByName("test").java.srcDir("src/introFrames/kotlin")
+    }
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
@@ -76,11 +79,14 @@ dependencies {
     implementation(libs.play.services.code.scanner)
 
     testImplementation(libs.junit)
-    // Renders Compose on the JVM (intro frames, see IntroFramesTest); test-only, not in the app.
-    testImplementation(libs.robolectric)
-    testImplementation(platform(libs.compose.bom))
-    testImplementation(libs.compose.ui.test.junit4)
-    debugImplementation(libs.compose.ui.test.manifest)
+    // Intro frame rendering (IntroFramesTest, src/introFrames): only with -PintroFrames, so the
+    // regular tests never need the Robolectric runtime download.
+    if (project.hasProperty("introFrames")) {
+        testImplementation(libs.robolectric)
+        testImplementation(platform(libs.compose.bom))
+        testImplementation(libs.compose.ui.test.junit4)
+        debugImplementation(libs.compose.ui.test.manifest)
+    }
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
 }

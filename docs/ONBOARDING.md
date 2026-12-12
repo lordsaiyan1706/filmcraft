@@ -45,7 +45,7 @@ sequence does not replay; "Show introduction again" (Settings) resets it. With s
 it is not shown.
 
 **Checking frames without a device:** `./gradlew :app:testDebugUnitTest -PintroFrames --tests '*IntroFramesTest*'`
-renders the real composable at 100 ms steps with Robolectric (native graphics) into
+renders the real composable at 100 ms steps with Robolectric (native graphics; the test lives in `app/src/introFrames` and is only compiled with that flag) into
 `app/build/intro-frames/`.
 
 ## Imagery
