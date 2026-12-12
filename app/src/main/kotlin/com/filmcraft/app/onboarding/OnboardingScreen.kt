@@ -72,7 +72,7 @@ import kotlin.math.sin
 private data class PageCopy(val label: String, val headline: String, val body: String)
 
 private val PAGES = listOf(
-    PageCopy("01", "Photography,\nyour way.", ""),
+    PageCopy("01", "A film camera\nfor your phone.", ""),
     PageCopy("02", "Every frame has\na character.", ""),
     PageCopy("03", "Make it yours.\nShare it.", ""),
     PageCopy("04", "More than\na filter.", ""),
@@ -126,12 +126,7 @@ fun OnboardingScreen(vm: OnboardingViewModel, onFinished: () -> Unit) {
                 )
             }
         }
-        if (!introDone) BootIntro(
-            onGetStarted = { vm.markIntroSeen(); introDone = true },
-            onSkip = { finish() },
-            onWelcomeShown = vm::markIntroSeen,
-            animate = animate,
-        )
+        if (!introDone) BootIntro(onDone = { vm.markIntroSeen(); introDone = true })
     }
 }
 
