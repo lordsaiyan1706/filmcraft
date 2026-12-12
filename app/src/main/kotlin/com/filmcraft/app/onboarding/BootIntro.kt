@@ -33,10 +33,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -116,31 +120,72 @@ fun BootIntro(
     onGetStarted: () -> Unit,
     onSkip: () -> Unit,
     onWelcomeShown: () -> Unit = {},
+    /** The lens has locked and the camera is complete (the shutter click plays here). */
+    onCameraComplete: () -> Unit = {},
     animate: Boolean = true,
     timeMs: Float? = null,
 ) {
     val clock = remember { Animatable(if (animate) 0f else IntroTimeline.END) }
     val shown by rememberUpdatedState(onWelcomeShown)
+    val complete by rememberUpdatedState(onCameraComplete)
+    val getStarted by rememberUpdatedState(onGetStarted)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    /** Dark-to-light exit after Get Started: 0..1, a growing circle of the next page. */
+    val exit = remember { Animatable(0f) }
+    var exitOrigin by remember { androidx.compose.runtime.mutableStateOf<Offset?>(null) }
+    var skipped by remember { androidx.compose.runtime.mutableStateOf(false) }
     LaunchedEffect(timeMs) {
         if (timeMs != null) return@LaunchedEffect
         if (clock.value < IntroTimeline.END) clock.animateTo(IntroTimeline.END, tween((IntroTimeline.END - clock.value).toInt(), easing = LinearEasing))
     }
     val t = timeMs ?: clock.value
     LaunchedEffect(t >= IntroTimeline.K9) { if (t >= IntroTimeline.K9) shown() }
+    // The click, timed to the lens locking (not when the sequence was skipped past it).
+    val locked = t >= IntroTimeline.K6 - 40f
+    LaunchedEffect(locked) { if (locked && timeMs == null && !skipped) complete() }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Stage)) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize()
+            // Offscreen so the exit circle can cut through to the page underneath.
+            .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val e = exit.value
+                if (e > 0f) {
+                    val o = exitOrigin ?: Offset(size.width / 2, size.height * 0.85f)
+                    val far = maxOf(o.getDistance(), (o - Offset(size.width, 0f)).getDistance(), (o - Offset(0f, size.height)).getDistance(), (o - Offset(size.width, size.height)).getDistance())
+                    val r = far * 1.15f * e
+                    // Soft edge, like light spilling in rather than a hard wipe.
+                    drawCircle(
+                        Brush.radialGradient(0f to Color.Black, 0.85f to Color.Black, 1f to Color.Transparent, center = o, radius = r.coerceAtLeast(1f)),
+                        r.coerceAtLeast(1f), o, blendMode = androidx.compose.ui.graphics.BlendMode.DstOut,
+                    )
+                }
+            }
+            .background(Stage),
+    ) {
         val density = LocalDensity.current
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
         Spotlight(t)
         if (t < IntroTimeline.K8) Assembly(t, wPx, hPx)
         Brand(t)
-        if (t >= IntroTimeline.K9) Welcome(t, onGetStarted, onSkip)
+        if (t >= IntroTimeline.K9) Welcome(
+            t, exit.value,
+            onGetStarted = {
+                if (exit.value == 0f) scope.launch {
+                    exit.animateTo(1f, tween(750, easing = IntroTimeline.InOut))
+                    getStarted()
+                }
+            },
+            onSkip = onSkip,
+            onButtonCentre = { exitOrigin = it },
+        )
         // During the sequence a tap skips to the welcome screen.
         if (t < IntroTimeline.K9 && timeMs == null) Box(
             Modifier.fillMaxSize().clickable(onClickLabel = "Skip animation") {
                 scope.launch {
+                    if (clock.value < IntroTimeline.K6 - 40f) skipped = true
                     clock.snapTo(IntroTimeline.K9)
                     clock.animateTo(IntroTimeline.END, tween((IntroTimeline.END - IntroTimeline.K9).toInt(), easing = LinearEasing))
                 }
@@ -365,9 +410,13 @@ private fun Brand(t: Float) = with(IntroTimeline) {
 
 /** Welcome: headline, supporting line, Get Started, Skip. */
 @Composable
-private fun Welcome(t: Float, onGetStarted: () -> Unit, onSkip: () -> Unit) = with(IntroTimeline) {
-    val a = p(t, K9 + 300f, WELCOME_IN + 200f)
-    val b = p(t, K9 + 500f, END)
+private fun Welcome(
+    t: Float, exit: Float, onGetStarted: () -> Unit, onSkip: () -> Unit, onButtonCentre: (Offset) -> Unit,
+) = with(IntroTimeline) {
+    // Text leaves quickly as the light comes in.
+    val leave = 1f - (exit * 3f).coerceIn(0f, 1f)
+    val a = p(t, K9 + 300f, WELCOME_IN + 200f) * leave
+    val b = p(t, K9 + 500f, END) * leave
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 32.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -389,7 +438,9 @@ private fun Welcome(t: Float, onGetStarted: () -> Unit, onSkip: () -> Unit) = wi
         Spacer(Modifier.weight(1f))
         Column(Modifier.graphicsLayer { alpha = b; translationY = (1f - b) * 12.dp.toPx() }, horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
-                Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(28.dp)).background(OffWhite)
+                Modifier.fillMaxWidth().height(56.dp)
+                    .onGloballyPositioned { c -> onButtonCentre(c.boundsInRoot().center) }
+                    .clip(RoundedCornerShape(28.dp)).background(OffWhite)
                     .clickable(enabled = b > 0.5f, onClick = onGetStarted).semantics { role = Role.Button },
                 contentAlignment = Alignment.Center,
             ) {

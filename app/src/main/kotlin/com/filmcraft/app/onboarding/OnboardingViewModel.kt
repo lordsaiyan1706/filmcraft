@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -50,8 +51,26 @@ class OnboardingViewModel @Inject constructor(
     private val sources: SourceStore,
     private val looks: LookRenderer,
     private val settings: SettingsRepository,
+    private val shutter: com.filmcraft.app.camera.ShutterFeedback,
 ) : ViewModel() {
     private val _state = MutableStateFlow(OnboardingState())
+
+    init {
+        // The intro's shutter click is ready before the camera completes (~3 s in).
+        viewModelScope.launch(Dispatchers.IO) { shutter.prepare() }
+    }
+
+    /**
+     * The leaf-shutter click as the intro's camera completes: the app's own shutter sound, with the
+     * same rules as a photo (the user's sound setting; silent and vibrate modes mute it).
+     */
+    fun cameraComplete() {
+        viewModelScope.launch {
+            val s = settings.settings.first()
+            val sound = runCatching { com.filmcraft.app.camera.ShutterSound.valueOf(s.shutterSound) }.getOrDefault(com.filmcraft.app.camera.ShutterSound.CLASSIC)
+            shutter.fired(sound, s.shutterHaptics)
+        }
+    }
     val state: StateFlow<OnboardingState> = _state.asStateFlow()
 
     init {

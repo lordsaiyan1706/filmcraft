@@ -14,8 +14,8 @@ android {
         applicationId = "com.filmcraft.camera"
         minSdk = 30
         targetSdk = 36
-        versionCode = 37
-        versionName = "0.20.2"
+        versionCode = 38
+        versionName = "0.20.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
