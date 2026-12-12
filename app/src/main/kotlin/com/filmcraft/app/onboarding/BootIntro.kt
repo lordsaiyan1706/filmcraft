@@ -120,29 +120,22 @@ fun BootIntro(
     onGetStarted: () -> Unit,
     onSkip: () -> Unit,
     onWelcomeShown: () -> Unit = {},
-    /** The lens has locked and the camera is complete (the shutter click plays here). */
-    onCameraComplete: () -> Unit = {},
     animate: Boolean = true,
     timeMs: Float? = null,
 ) {
     val clock = remember { Animatable(if (animate) 0f else IntroTimeline.END) }
     val shown by rememberUpdatedState(onWelcomeShown)
-    val complete by rememberUpdatedState(onCameraComplete)
     val getStarted by rememberUpdatedState(onGetStarted)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     /** Dark-to-light exit after Get Started: 0..1, a growing circle of the next page. */
     val exit = remember { Animatable(0f) }
     var exitOrigin by remember { androidx.compose.runtime.mutableStateOf<Offset?>(null) }
-    var skipped by remember { androidx.compose.runtime.mutableStateOf(false) }
     LaunchedEffect(timeMs) {
         if (timeMs != null) return@LaunchedEffect
         if (clock.value < IntroTimeline.END) clock.animateTo(IntroTimeline.END, tween((IntroTimeline.END - clock.value).toInt(), easing = LinearEasing))
     }
     val t = timeMs ?: clock.value
     LaunchedEffect(t >= IntroTimeline.K9) { if (t >= IntroTimeline.K9) shown() }
-    // The click, timed to the lens locking (not when the sequence was skipped past it).
-    val locked = t >= IntroTimeline.K6 - 40f
-    LaunchedEffect(locked) { if (locked && timeMs == null && !skipped) complete() }
 
     BoxWithConstraints(
         Modifier.fillMaxSize()
@@ -185,7 +178,6 @@ fun BootIntro(
         if (t < IntroTimeline.K9 && timeMs == null) Box(
             Modifier.fillMaxSize().clickable(onClickLabel = "Skip animation") {
                 scope.launch {
-                    if (clock.value < IntroTimeline.K6 - 40f) skipped = true
                     clock.snapTo(IntroTimeline.K9)
                     clock.animateTo(IntroTimeline.END, tween((IntroTimeline.END - IntroTimeline.K9).toInt(), easing = LinearEasing))
                 }

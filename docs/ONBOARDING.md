@@ -43,9 +43,6 @@ and a small overshoot only where parts lock together.
 * **Get Started** opens the introduction pages; it is the only Get Started (page 1 has a Next arrow).
   The dark welcome screen gives way to the light page through a soft-edged circle growing from the
   button (750 ms) while the welcome text fades.
-* The app's leaf-shutter click (with haptic) plays as the lens locks (K06), under the same rules as a
-  photo: the shutter-sound setting applies, and silent or vibrate mode mutes it. It does not play
-  when the animation is skipped past that point.
 * The system launch screen (Android 12+) is plain black with no icon, so the start is one continuous
   black into the sequence.
 * **Skip** completes onboarding and opens the camera.

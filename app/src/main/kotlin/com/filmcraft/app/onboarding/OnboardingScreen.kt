@@ -130,7 +130,6 @@ fun OnboardingScreen(vm: OnboardingViewModel, onFinished: () -> Unit) {
             onGetStarted = { vm.markIntroSeen(); introDone = true },
             onSkip = { finish() },
             onWelcomeShown = vm::markIntroSeen,
-            onCameraComplete = vm::cameraComplete,
             animate = animate,
         )
     }
