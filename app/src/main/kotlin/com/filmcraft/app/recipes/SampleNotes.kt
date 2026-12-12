@@ -34,7 +34,7 @@ object SampleNotes {
         "builtin.high_noon" to Note(
             "Fortia Chrome",
             mapOf(
-                Part.PROFILE to "The Noira profile closest to the original's bold chrome colour.",
+                Part.PROFILE to "The NOIRA profile closest to the original's bold chrome colour.",
                 Part.RANGE to "Holds bright skies in sunny, high-contrast scenes.",
                 Part.TONE to "Softens highlights and shadows to balance the strong colour.",
                 Part.COLOUR to "Dense, saturated colour; chrome keeps it deep instead of bright.",
@@ -42,7 +42,7 @@ object SampleNotes {
                 Part.TEXTURE to "Fine grain and crisp detail.",
                 Part.EXPOSURE to "A little brighter, as the original suggests.",
             ),
-            "Clarity (no equivalent in Noira).",
+            "Clarity (no equivalent in NOIRA).",
             "samples/cliff_beach.jpg",
         ),
         "builtin.daily_bright" to Note(
@@ -75,7 +75,7 @@ object SampleNotes {
         "builtin.daylight_neg" to Note(
             "Kodak Portra 160 v2",
             mapOf(
-                Part.PROFILE to "Noira's muted chrome-style profile, the closest to the original's base.",
+                Part.PROFILE to "NOIRA's muted chrome-style profile, the closest to the original's base.",
                 Part.RANGE to "Moderate highlight protection.",
                 Part.TONE to "Lower contrast, in place of the original's area-based tone setting.",
                 Part.COLOUR to "Natural colour with light chrome; skin protection keeps faces true.",

@@ -9,13 +9,7 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
 import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
 import com.google.zxing.EncodeHintType
-import com.google.zxing.RGBLuminanceSource
-import com.google.zxing.common.GlobalHistogramBinarizer
-import com.google.zxing.common.HybridBinarizer
-import com.google.zxing.qrcode.QRCodeReader
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import kotlin.math.max
@@ -61,11 +55,6 @@ object QrCodes {
 
     fun read(bmp: Bitmap): String? {
         val px = IntArray(bmp.width * bmp.height).also { bmp.getPixels(it, 0, bmp.width, 0, 0, bmp.width, bmp.height) }
-        val src = RGBLuminanceSource(bmp.width, bmp.height, px)
-        val hints = mapOf(DecodeHintType.TRY_HARDER to true, DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE))
-        for (bin in listOf(HybridBinarizer(src), GlobalHistogramBinarizer(src))) {
-            runCatching { return QRCodeReader().decode(BinaryBitmap(bin), hints).text }
-        }
-        return null
+        return QrDecode.read(px, bmp.width, bmp.height)
     }
 }

@@ -83,7 +83,7 @@ class PhotoExporter @Inject constructor(private val context: Context) {
             exif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, bitmap.width.toString())
             exif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, bitmap.height.toString())
             exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, "$recipeName ($profileName)")
-            exif.setAttribute(ExifInterface.TAG_USER_COMMENT, "Noira recipe=$recipeId; profile=$profileName; rerendered")
+            exif.setAttribute(ExifInterface.TAG_USER_COMMENT, "NOIRA recipe=$recipeId; profile=$profileName; rerendered")
             exif.saveAttributes()
             val t1 = SystemClock.elapsedRealtime()
             val uri = insert(fileName, "image/jpeg", wallTimeMs) { out -> tmp.inputStream().use { it.copyTo(out, 1 shl 16) } }
@@ -129,7 +129,7 @@ class PhotoExporter @Inject constructor(private val context: Context) {
         exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, off)
         exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
         exif.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
-        exif.setAttribute(ExifInterface.TAG_SOFTWARE, "Noira")
+        exif.setAttribute(ExifInterface.TAG_SOFTWARE, "NOIRA")
         exif.setAttribute(ExifInterface.TAG_LENS_MODEL, m.lensDescription)
         exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
         exif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, w.toString())
@@ -143,7 +143,7 @@ class PhotoExporter @Inject constructor(private val context: Context) {
         m.equivalentFocalMm?.let { exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, it.roundToInt().toString()) }
         exif.setAttribute(ExifInterface.TAG_FLASH, if (m.flashFired) "1" else "0")
         exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, "${m.recipeName} (${m.profileName})")
-        exif.setAttribute(ExifInterface.TAG_USER_COMMENT, "Noira recipe=${m.recipeId}; profile=${m.profileName}; pipeline=${m.pipeline}")
+        exif.setAttribute(ExifInterface.TAG_USER_COMMENT, "NOIRA recipe=${m.recipeId}; profile=${m.profileName}; pipeline=${m.pipeline}")
         exif.saveAttributes()
     }
 

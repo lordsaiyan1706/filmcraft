@@ -175,7 +175,7 @@ private fun RecipeLinkDialog(link: String, vm: CameraViewModel, onDone: () -> Un
     }
     if (json == null || name == null) {
         androidx.compose.runtime.LaunchedEffect(link) {
-            android.widget.Toast.makeText(context, "That link is not a valid Noira recipe.", android.widget.Toast.LENGTH_LONG).show()
+            android.widget.Toast.makeText(context, "That link is not a valid NOIRA recipe.", android.widget.Toast.LENGTH_LONG).show()
             onDone()
         }
         return
@@ -213,7 +213,7 @@ private fun CameraPermissionGate(onGranted: (Boolean) -> Unit, content: @Composa
         Modifier.fillMaxSize().background(FcColors.Ink).padding(32.dp),
         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("Noira needs the camera", style = FcType.Title)
+        Text("NOIRA needs the camera", style = FcType.Title)
         Text("Photos are processed on this device and saved to Pictures/Noira.", style = FcType.Caption, modifier = Modifier.padding(top = 8.dp))
         if (asked) Text("ALLOW CAMERA", style = FcType.Label.copy(color = FcColors.Amber),
             modifier = Modifier.padding(top = 24.dp).clickable { launcher.launch(Manifest.permission.CAMERA) })

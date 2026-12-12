@@ -5,7 +5,7 @@ package com.filmcraft.recipe
  * combine profiles with tone, colour and texture settings. All are original.
  */
 object BuiltInRecipes {
-    private const val AUTHOR = "Noira"
+    private const val AUTHOR = "NOIRA"
 
     private fun builtIn(
         id: String, name: String, description: String, category: RecipeCategory, tags: List<String>,

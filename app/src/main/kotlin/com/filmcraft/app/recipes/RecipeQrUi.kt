@@ -84,7 +84,7 @@ fun RecipeQrDialog(recipe: Recipe, onDismiss: () -> Unit) {
                     filterQuality = FilterQuality.None,
                 )
                 Spacer(Modifier.height(12.dp))
-                Text("Scan in Noira: Recipes › Import › Scan QR code. The phone's camera app may also open it in Noira.", style = FcType.Caption)
+                Text("Scan in NOIRA: Recipes › Import › Scan QR code. The phone's camera app may also open it in NOIRA.", style = FcType.Caption)
             } else {
                 Text("This recipe is too large for a QR code. Share it as a file instead.", style = FcType.Body)
             }
@@ -110,7 +110,7 @@ fun rememberQrImport(onRecipeText: (String) -> Unit, onMessage: (String) -> Unit
     val scope = rememberCoroutineScope()
     fun handle(text: String?) {
         if (text == null) { onMessage("No QR code found in that picture."); return }
-        RecipeQr.decode(text)?.let(onRecipeText) ?: onMessage("That QR code is not a Noira recipe.")
+        RecipeQr.decode(text)?.let(onRecipeText) ?: onMessage("That QR code is not a NOIRA recipe.")
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) scope.launch { handle(withContext(Dispatchers.Default) { QrCodes.read(context, uri) }) }

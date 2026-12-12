@@ -88,7 +88,7 @@ fun SampleRecipeDialog(recipe: Recipe, onDismiss: () -> Unit, onEditCopy: () -> 
                 Compare(preview, recipe)
                 FcSectionHeader("HOW IT WAS MADE")
                 Text(
-                    "Started from “${note.original}”, a film recipe published on ${SampleNotes.SOURCE}, and rebuilt with Noira's own controls.",
+                    "Started from “${note.original}”, a film recipe published on ${SampleNotes.SOURCE}, and rebuilt with NOIRA's own controls.",
                     style = FcType.Body,
                 )
                 Spacer(Modifier.height(8.dp))
