@@ -23,7 +23,7 @@ Still unverified:
   requests to the tele sensor's own range (e.g. ISO 50 minimum on the 3x).
 * Preview orientation and front-camera mirroring. The preview uses the SurfaceTexture transform
   matrix supplied by the camera service; stills apply `SENSOR_ORIENTATION` + device orientation
-  (unit-tested arithmetic). Front stills are saved un-mirrored.
+  (unit-tested arithmetic). Front stills are saved un-mirrored unless Settings → Capture → Mirror selfies is on (JPEG and kept source; DNG never).
 * Tap-to-focus/metering coordinate mapping on rotated sensors and at zoom ratios ≠ 1.
 * DNG files pass the on-device structural checks; opening them in a raw converter (Lightroom etc.)
   has not been reported yet.

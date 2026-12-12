@@ -98,6 +98,13 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit, onAudit: () -> Unit,
             style = FcType.Caption,
         )
         Toggle("Also keep an unprocessed JPEG of each shot", s.keepOriginal) { v -> vm.updateSettings { it.copy(keepOriginal = v) } }
+        Toggle("Mirror selfies", s.mirrorSelfies, enabled = ui.hasFront) { v -> vm.updateSettings { it.copy(mirrorSelfies = v) } }
+        Text(
+            if (!ui.hasFront) "This phone has no front camera."
+            else "On: front-camera photos are saved mirrored, as the viewfinder shows them. Off: saved as others see you " +
+                "(text reads correctly). RAW (DNG) files are never mirrored.",
+            style = FcType.Caption,
+        )
         Text("Aspect ratio", style = FcType.Body, modifier = Modifier.padding(top = 8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
             com.filmcraft.app.camera.AspectCrop.RATIOS.forEach { r -> FcChip(r, s.aspectRatio == r, { vm.updateSettings { it.copy(aspectRatio = r) } }) }

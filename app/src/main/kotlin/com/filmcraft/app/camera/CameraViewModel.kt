@@ -1043,11 +1043,14 @@ class CameraViewModel @Inject constructor(
             )
         }
         // Aspect ratio: a centred crop of every rendered version (the source too, so re-renders match).
+        // Selfies are mirrored as the viewfinder shows them when asked (the DNG stays as the sensor saw it).
         val ratio = settings.aspectRatio
-        val processed = AspectCrop.apply(out.processed, ratio)
-        val original = out.original?.let { AspectCrop.apply(it, ratio) }
-        val ispProcessed = ispOut?.processed?.let { AspectCrop.apply(it, ratio) }
-        val ispOriginal = ispOut?.original?.let { AspectCrop.apply(it, ratio) }
+        val flip = shot.metadata.mirror && settings.mirrorSelfies
+        fun finish(b: android.graphics.Bitmap) = AspectCrop.apply(b, ratio).let { if (flip) mirrorHorizontally(it) else it }
+        val processed = finish(out.processed)
+        val original = out.original?.let(::finish)
+        val ispProcessed = ispOut?.processed?.let(::finish)
+        val ispOriginal = ispOut?.original?.let(::finish)
         if (wideColorActive) {
             val p3 = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3)
             listOfNotNull(processed, original, ispProcessed, ispOriginal).forEach { it.setColorSpace(p3) }
@@ -1130,6 +1133,14 @@ class CameraViewModel @Inject constructor(
                 else -> "Saved JPEG"
             },
         )
+    }
+
+    /** Left-right mirror of an upright photo (recycles [b]). */
+    private fun mirrorHorizontally(b: android.graphics.Bitmap): android.graphics.Bitmap {
+        val m = android.graphics.Matrix().apply { preScale(-1f, 1f) }
+        val out = android.graphics.Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
+        if (out !== b) b.recycle()
+        return out
     }
 
     fun lastPhoto(): Uri? = _ui.value.lastPhotoUri

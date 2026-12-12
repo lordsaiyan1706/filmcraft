@@ -36,6 +36,8 @@ data class AppSettings(
     val shutterHaptics: Boolean = true,
     /** Volume buttons while the camera is open: "SHUTTER" (take a photo) or "VOLUME". */
     val volumeKeys: String = "SHUTTER",
+    /** Save front-camera photos mirrored, as the viewfinder shows them. */
+    val mirrorSelfies: Boolean = false,
     val shutterAnimation: Boolean = true,
     /** Capture and save in Display P3 (wide colour) where the camera supports it. */
     val wideColor: Boolean = false,
@@ -75,6 +77,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
         val shutterSound = stringPreferencesKey("shutter_sound")
         val shutterHaptics = booleanPreferencesKey("shutter_haptics")
         val volumeKeys = stringPreferencesKey("volume_keys")
+        val mirrorSelfies = booleanPreferencesKey("mirror_selfies")
         val shutterAnimation = booleanPreferencesKey("shutter_animation")
         val keepOriginal = booleanPreferencesKey("keep_original")
         val sourceBudget = intPreferencesKey("source_budget_mb")
@@ -104,6 +107,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
             shutterSound = p[K.shutterSound] ?: d.shutterSound,
             shutterHaptics = p[K.shutterHaptics] ?: d.shutterHaptics,
             volumeKeys = p[K.volumeKeys] ?: d.volumeKeys,
+            mirrorSelfies = p[K.mirrorSelfies] ?: d.mirrorSelfies,
             shutterAnimation = p[K.shutterAnimation] ?: d.shutterAnimation,
             keepOriginal = p[K.keepOriginal] ?: d.keepOriginal,
             sourceBudgetMb = p[K.sourceBudget] ?: d.sourceBudgetMb,
@@ -126,7 +130,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
                 histogram = p[K.histogram] ?: true, focusPeaking = p[K.peaking] ?: false, zebra = p[K.zebra] ?: false,
                 rawEnabled = p[K.raw] ?: false, rawProcessing = p[K.rawProcessing] ?: false,
                 hdrMode = p[K.hdr] ?: AppSettings().hdrMode, forceLenses = p[K.forceLenses] ?: AppSettings().forceLenses, wideColor = p[K.wideColor] ?: false,
-                shutterSound = p[K.shutterSound] ?: AppSettings().shutterSound, shutterHaptics = p[K.shutterHaptics] ?: true, volumeKeys = p[K.volumeKeys] ?: AppSettings().volumeKeys,
+                shutterSound = p[K.shutterSound] ?: AppSettings().shutterSound, shutterHaptics = p[K.shutterHaptics] ?: true, volumeKeys = p[K.volumeKeys] ?: AppSettings().volumeKeys, mirrorSelfies = p[K.mirrorSelfies] ?: false,
                 shutterAnimation = p[K.shutterAnimation] ?: true, keepOriginal = p[K.keepOriginal] ?: false,
                 sourceBudgetMb = p[K.sourceBudget] ?: AppSettings().sourceBudgetMb, jpegQuality = p[K.quality] ?: 95,
                 targetFps = p[K.fps] ?: 30, perfOverlay = p[K.perf] ?: false, lastLensKey = p[K.lens],
@@ -149,6 +153,7 @@ class SettingsRepository @Inject constructor(private val context: Context) {
             p[K.shutterSound] = n.shutterSound
             p[K.shutterHaptics] = n.shutterHaptics
             p[K.volumeKeys] = n.volumeKeys
+            p[K.mirrorSelfies] = n.mirrorSelfies
             p[K.shutterAnimation] = n.shutterAnimation
             p[K.keepOriginal] = n.keepOriginal
             p[K.sourceBudget] = n.sourceBudgetMb
