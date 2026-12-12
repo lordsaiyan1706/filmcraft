@@ -37,10 +37,10 @@ and a small overshoot only where parts lock together.
 | 06 | 3000–3800 | settle (2.5 % → 1), red indicator lights, hold |
 | 07 | 3800–4400 | camera scales to 0.86 and fades into black |
 | 08 | 4400–5000 | N O I R A letter by letter, "FILM CAMERA EXPERIENCE / FOR ANDROID" |
-| 09 | 5000–6000 | wordmark rises to a header (red dot); welcome headline, line, Get Started →, Skip |
+| 09 | 5000–6000 | wordmark rises to a header (red dot); welcome headline (serif), line, Get Started →, Skip |
 
 **Flow.**
-* **Get Started** opens the introduction pages.
+* **Get Started** opens the introduction pages; it is the only Get Started (page 1 has a Next arrow).
 * **Skip** completes onboarding and opens the camera.
 * A tap during the animation jumps to the welcome screen.
 * Reaching the welcome screen persists `AppSettings.introSeen`, so the sequence does not replay.

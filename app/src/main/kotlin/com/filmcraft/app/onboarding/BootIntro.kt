@@ -376,7 +376,8 @@ private fun Welcome(t: Float, onGetStarted: () -> Unit, onSkip: () -> Unit) = wi
         Column(Modifier.graphicsLayer { alpha = a; translationY = (1f - a) * 16.dp.toPx() }, horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 "A film camera\nfor your phone.",
-                style = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Light, fontSize = 32.sp, lineHeight = 38.sp, color = OffWhite, textAlign = TextAlign.Center),
+                // The introduction's serif display face.
+                style = OnbType.Display.copy(color = OffWhite, textAlign = TextAlign.Center),
                 modifier = Modifier.semantics { heading() },
             )
             Spacer(Modifier.height(16.dp))

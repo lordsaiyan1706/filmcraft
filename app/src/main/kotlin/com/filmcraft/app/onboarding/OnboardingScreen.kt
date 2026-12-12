@@ -166,7 +166,8 @@ private fun BottomBar(tone: OnbTone, position: Float, page: Int, onBack: () -> U
         Crossfade(mode, animationSpec = tween(260), label = "controls") { m ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 when (m) {
-                    0 -> OnbPill("Get Started", onNext, container = tone.fg, content = tone.bg)
+                    // Get Started lives on the title sequence's welcome screen; page 1 just moves on.
+                    0 -> OnbArrowButton(true, onNext, tone, "Next")
                     1 -> {
                         OnbArrowButton(false, onBack, tone, "Back")
                         OnbArrowButton(true, onNext, tone, "Next")
